@@ -1,0 +1,1 @@
+-keep class dev.uwumouse.capture.nativeinput.ShellEvdevCapture { *; }

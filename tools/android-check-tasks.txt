@@ -1,0 +1,10 @@
+:capture-native:lintDebug
+:injection-api:lintDebug
+:injection-runtime:lintDebug
+:window-context:lintDebug
+:backend-host:lintDebug
+:presentation:lintDebug
+:activation-transport:lintDebug
+:app:lintDebug
+:inputlab:lintDebug
+:inputlab:assembleDebug
