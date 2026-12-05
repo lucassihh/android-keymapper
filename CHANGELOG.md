@@ -9,3 +9,9 @@ The complete historical notes
 - Separate the wireless debugging and overlay permission cards in landscape.
 - Add icons to System, appearance, editor, profile and activation controls; correct the close, refresh and settings glyphs. Center icons with their labels in editor and profile buttons.
 - Remove the separate resolution activity and release physical input capture while editing resolution fields.
+
+## Correção de cliques nas extremidades do display
+- Separada a área real do display dos limites reportados para a janela do jogo.
+- Cliques e novos contatos podem usar as bordas do display quando a janela de destino está confirmada.
+- Mantido o bloqueio de pontos cobertos por janelas externas e a exigência de uma janela de destino válida.
+- Adicionados diagnósticos de `displayBounds` e testes para bordas esquerda/direita, limites físicos e overlays.

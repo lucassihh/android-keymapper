@@ -324,6 +324,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         val targetPackage:String="",val selected:ApplicationWindowCandidate?=null,
         val rootPackage:String?=null,val foregroundPackage:String?=null,
         val targetBounds:PointerBounds?=null,val blockedBounds:List<PointerBounds> = emptyList(),
+        val displayBounds:PointerBounds?=null,
         val windows:List<WindowMetadata> = emptyList(),val blockedWindows:List<WindowMetadata> = emptyList(),
         val capturedUptime:Long=0L,
         val brokerFocusAgeMs:Long=Long.MAX_VALUE,
@@ -889,7 +890,9 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 "ignoredCount" to ignoredDeviceChanges,"materialCount" to materialDeviceChanges,
                 "addedCount" to addedDeviceCount,"removedCount" to removedDeviceCount,
                 "lastChange" to lastDeviceChange,"lastRemoval" to lastDeviceRemoval),
-            "selectedBounds" to snapshot.selected?.frame?.let(::bounds),"targetWindowPresent" to (snapshot.selected!=null),
+            "selectedBounds" to snapshot.selected?.frame?.let(::bounds),
+            "displayBounds" to snapshot.displayBounds?.let { mapOf("left" to it.left,"top" to it.top,"right" to it.right,"bottom" to it.bottom) },
+            "targetWindowPresent" to (snapshot.selected!=null),
             "foregroundPackage" to snapshot.foregroundPackage,"rootPackage" to snapshot.rootPackage,
             "windowCount" to snapshot.windows.size,"capturedUptime" to snapshot.capturedUptime,
             "blockedBounds" to snapshot.blockedWindows.map { bounds(it.frame) },
@@ -939,6 +942,11 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         },target,previous,displayId)
         val targetFrame=targetWindow?.frame
         val targetBounds=targetFrame?.let { PointerBounds(it.left.toFloat(),it.top.toFloat(),it.right.toFloat(),it.bottom.toFloat()) }
+        // Window frames can be inset by Android decor/cutouts even while the game owns
+        // the complete display. Keep the real display viewport separate from targetBounds.
+        val displayBounds=runCatching { TargetDisplayGeometry.read(this,displayId) }.getOrNull()?.let {
+            PointerBounds(0f,0f,it.width.toFloat(),it.height.toFloat())
+        }
         val candidates=contextWindows.map { ContextWindowCandidate(it.type,it.packageName,it.frame) }
         val blockedWindows=if(targetFrame==null) emptyList() else contextWindows.filterIndexed { index,_ ->
             SessionPolicy.potentiallyBlockingWindow(targetFrame,candidates[index],target,packageName)
@@ -1029,7 +1037,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         // Publish before targetChanged: it can synchronously refresh presentation.
         // Neither this flag nor its historical anchor participates in confirmed/bounds.
         val nextWindowContext=CachedWindowContext(displayId,focusedDisplay,trustedFocus,target,targetWindow,currentRoot,foreground,targetBounds,blockedBounds,
-            contextWindows,blockedWindows,capturedUptime,brokerFocusAgeMs,editorPresentationAllowed,editingPresentation,taskPresence)
+            displayBounds,contextWindows,blockedWindows,capturedUptime,brokerFocusAgeMs,editorPresentationAllowed,editingPresentation,taskPresence)
         resolutionSettingsPresentationAllowed=resolutionSettingsPresentationFor(nextWindowContext,GameCoordinator.resolutionPanelVisible,capturedUptime)
         windowContext=nextWindowContext
         currentApplicationPackage=if(confirmed) target else if(blocked || foreground==target) null else foreground
@@ -1289,7 +1297,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 cursorUiOwned=true;GameCoordinator.cursorBubbleTouch(MotionEvent.ACTION_DOWN,cursorX,cursorY)
                 return
             }
-            if(!CursorPointPolicy.allows(cursorX,cursorY,cursorTarget,cursorBlocked)) {
+            if(!CursorPointPolicy.allows(cursorX,cursorY,cursorTarget,cursorBlocked,windowContext.displayBounds)) {
                 cursorBlockedClick=true;return
             }
             cursorGameDown=true
@@ -1308,7 +1316,8 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     fun allowsInjection(frame:TouchFrame,virtualCameraAdmitted:Boolean=false):Boolean {
         val snapshot=windowContext
         if(snapshot.displayId!=SessionController.targetDisplayId) return false
-        return CursorPointPolicy.allowsFrame(frame.action,frame.xs,frame.ys,snapshot.targetBounds,snapshot.blockedBounds,frame.ids,virtualCameraAdmitted)
+        return CursorPointPolicy.allowsFrame(frame.action,frame.xs,frame.ys,snapshot.targetBounds,snapshot.blockedBounds,
+            frame.ids,virtualCameraAdmitted,snapshot.displayBounds)
     }
     private data class InputDeviceRead(val snapshot:InputDeviceSnapshot?,val error:String?=null)
     /** Cold callback work only. Absolute X/Y ranges may follow DeX viewports; mapping uses relative axes. */
