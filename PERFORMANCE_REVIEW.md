@@ -1,175 +1,93 @@
-# Revisión de rendimiento — 9 y 10 de noviembre de 2026
+# Performance Review — November 9 and 10, 2026
 
-Revisión del recorrido evdev → JNI/Binder → cola del motor → composición táctil →
-guardián → pipe → inyector, junto con cámara, transiciones, overlays, editor,
-monitor de rendimiento y ciclo de vida de Flutter. Los cambios locales previos
-se conservaron.
+Review of the evdev → JNI/Binder → engine queue → touch composition →
+watchdog → pipe → injector pipeline, along with the camera, transitions, overlays, editor,
+performance monitor, and Flutter lifecycle. Previous local changes were preserved.
 
-## Cambios aplicados
+## Changes Applied
 
-| Área | Problema encontrado | Cambio |
+| Area | Issue Found | Change |
 | --- | --- | --- |
-| Captura C++ | El lector despertaba cada 100 ms sin entrada; el watchdog comprobaba la lease cada 25 ms. | Esperas hasta el vencimiento de la lease o del lote de movimiento. `eventfd` conserva la respuesta inmediata a parada y cambio de frecuencia. El watchdog independiente sigue liberando dispositivos aunque el callback quede bloqueado. |
-| Pipe del inyector | Cada envío y ACK despertaban al watchdog aunque ampliaran o cancelaran su plazo. | Se despierta al iniciar desde reposo o adelantar un vencimiento. Conserva los límites de cada operación y la terminación del worker bloqueado. |
-| Cursor confiable | Un `Runnable` por posición podía acumular trabajo visual con ratones rápidos. | Un buzón con la última posición y una entrega pendiente por frame, validada con el token del cursor. Los clics y contactos mantienen su recorrido y orden. |
-| Cursor de la app | Invalidaciones repetidas de animación para cada movimiento. | Un callback de dibujo pendiente; se omiten posiciones idénticas y se cancela al desmontar la vista. Los colores se preparan al crearla. |
-| Cámara genérica | Despertador cada 350 ms aun sin dedo activo, antes del primer movimiento o después del retiro por inactividad. | Se suspende sin contacto ni reinicio pendiente. Conserva la fase temporal, el retiro por inactividad y el reinicio de 15 ms. Free Fire conserva su política. |
-| Composición táctil | Búsquedas con iteradores por muestra y envío de MOVE cuando todos los contactos regresaban a su posición ya enviada dentro del lote. | Búsqueda indexada y supresión de ese MOVE redundante. Cada muestra sigue integrándose y los cambios de contacto siguen vaciando el movimiento pendiente. |
-| Worker de inyección | Array temporal para validar acciones y copia de `TouchFrame` por MOVE. | Validación directa y reutilización del frame recibido para mantener el estado del MOVE aceptado. |
-| Ventanas y arrastres | Relayout y refresco visual aunque el píxel final no cambiara. | Burbuja, menú y monitor actualizan sólo cuando cambia la posición. Los snapshots que cambian sólo su imagen no provocan relayout del backend. |
-| Editor | Listas, triples, puntos, rectángulos y métricas temporales durante el dibujo de marcadores. | Geometría reutilizable, etiquetas de tecla cacheadas y dibujo directo. |
-| Monitor FPS | Cada alternancia de visibilidad creaba un executor; una llamada Binder bloqueada podía sobrevivir al cierre. | Una sola vía reutilizable, máximo una muestra en vuelo, último destino vigente y una entrega pendiente. El hilo expira tras 10 s sin trabajo; al ocultar se cancelan las tareas futuras. |
-| Activación Flutter | El timer seguía despertando en segundo plano aunque evitara consultar el backend. | Se cancela al salir de primer plano y se crea uno al regresar. |
-| Diagnósticos de latencia | Contadores `Int` crecientes e interpretación del buffer de 512 muestras como si admitiera hasta 2048, añadiendo ceros al crecer la copia. | Rings con índice y tamaño acotados a su capacidad real. Ordenación de arrays primitivos sobre snapshots separados del bloqueo del motor. |
+| C++ Capture | The reader woke up every 100 ms when there was no input; the watchdog checked the lease every 25 ms. | Waits until the lease expires or the movement batch deadline is reached. `eventfd` preserves immediate responses to stop and frequency changes. The independent watchdog continues releasing devices even if the callback becomes blocked. |
+| Injector Pipe | Every send and ACK woke up the watchdog, even when extending or canceling its deadline. | It now wakes up when starting from an idle state or when an expiration deadline is moved earlier. Per-operation limits and termination of a blocked worker are preserved. |
+| Trusted Cursor | A `Runnable` for every position could accumulate visual work with fast mice. | A mailbox stores the latest position and allows one pending delivery per frame, validated against the cursor token. Clicks and contacts retain their existing processing path and order. |
+| App Cursor | Repeated animation invalidations for every movement. | A single pending drawing callback; identical positions are skipped, and the callback is canceled when the view is detached. Colors are prepared when the view is created. |
+| Generic Camera | A wake-up every 350 ms even when no finger was active, before the first movement, or after an inactivity timeout. | Suspended when there is no contact or pending reset. Timing phase, inactivity timeout, and 15 ms reset are preserved. Free Fire retains its own policy. |
+| Touch Composition | Iterator-based searches for every sample and MOVE events being sent when all contacts returned to their previously submitted positions within the batch. | Indexed lookup and suppression of that redundant MOVE. Every sample is still integrated, and contact changes continue flushing pending movement. |
+| Injection Worker | Temporary array used to validate actions and `TouchFrame` copied for every MOVE. | Direct validation and reuse of the received frame to maintain the state of the accepted MOVE. |
+| Windows and Drags | Relayout and visual refresh even when the final pixel position had not changed. | The bubble, menu, and monitor now update only when the position changes. Snapshots that only change their image no longer trigger backend relayout. |
+| Editor | Lists, tuples, points, rectangles, and temporary metrics generated while drawing markers. | Reusable geometry, cached key labels, and direct drawing. |
+| FPS Monitor | Every visibility toggle created an executor; a blocked Binder call could survive after the monitor was closed. | A single reusable execution path, at most one sample in flight, the latest valid target, and one pending delivery. The thread expires after 10 seconds without work; future tasks are canceled when hidden. |
+| Flutter Activation | The timer continued waking up in the background even though it avoided querying the backend. | It is canceled when the app leaves the foreground and recreated when it returns. |
+| Latency Diagnostics | Growing `Int` counters and interpreting the 512-sample buffer as though it supported up to 2048 samples, adding zeros as the copy grew. | Ring buffers with indices and sizes bounded by their actual capacity. Primitive array sorting operates on snapshots taken outside the engine lock. |
 
-Estos ahorros describen operaciones eliminadas en el código. No equivalen a una
-reducción medida de latencia hasta la imagen, consumo o temperatura.
+These savings describe operations eliminated from the code. They do not represent a measured reduction in input-to-photon latency, power consumption, or temperature.
 
-## Procesos, colas y tareas que se conservan
+## Processes, Queues, and Tasks Preserved
 
-- La app mantiene el worker del motor; el proceso shell aloja captura y guardián,
-  y el inyector conserva su proceso separado. Esta separación sostiene los
-  permisos, la recuperación y la liberación de entradas si falla un consumidor.
-- La cola del motor admite 256 entradas; cada lote de movimiento, hasta 256
-  muestras. El registro opcional de latencia usa 4096 posiciones y termina en un
-  máximo de 60 s. No se encontró un historial creciente en esas rutas.
-- El host mantiene límites adicionales de callbacks/muestras antes de main;
-  saturarlos detiene la captura en vez de acumular entrada indefinidamente.
-- Macros, repetición, cadencia y acciones de cursor conservan tareas acotadas y
-  cancelación al terminar o cambiar de sesión. No se añadieron ráfagas para
-  reproducir períodos de repetición perdidos.
-- Se conservan las comprobaciones de foco/contexto, generación, modo de puntero,
-  identidad de captura, ACKs por entrega y el diario de recuperación. El camino
-  directo de cámara sigue sin adelantar una tecla o botón pendiente en main.
-- La consulta periódica de ventanas y las comprobaciones de overlays siguen
-  siendo necesarias mientras se usan. La consulta de WMS ya suspende sus dumps
-  tras vencer la demanda. El monitor FPS consulta SurfaceFlinger únicamente
-  mientras se muestra; mostrarlo tiene un coste adicional deliberado.
+- The app retains the engine worker; the shell process hosts capture and the watchdog, while the injector keeps its separate process. This separation supports permissions, recovery, and input release if a consumer fails.
+- The engine queue supports 256 entries; each movement batch supports up to 256 samples. Optional latency logging uses 4096 slots and stops after a maximum of 60 seconds. No unbounded history was found in these paths.
+- The host maintains additional callback/sample limits before main; reaching these limits stops capture instead of accumulating input indefinitely.
+- Macros, repetition, cadence, and cursor actions retain bounded tasks and cancellation when they finish or the session changes. No bursts were added to replay missed repetition intervals.
+- Focus/context, generation, pointer mode, capture identity, per-delivery ACKs, and the recovery journal checks are preserved. The direct camera path still does not advance a pending key or button on main.
+- Periodic window queries and overlay checks remain necessary while these features are in use. WMS queries already suspend their dumps when demand expires. The FPS monitor queries SurfaceFlinger only while visible; displaying it intentionally incurs additional overhead.
 
-## Verificación
+## Verification
 
-Se añadieron casos de cámara sin contacto, reinicio pendiente y fase temporal;
-10.000 lotes táctiles que regresan a su posición; 100.000 posiciones de cursor;
-buffers de latencia tras múltiples vueltas y reinicios; y 1.000 alternancias de
-monitor con una muestra bloqueada. También se comprueban entregas antiguas,
-cancelación, excepciones y pausa/reanudación de Flutter.
+Test cases were added for camera behavior without contact, pending reset, and timing phase; 10,000 touch batches returning to their original positions; 100,000 cursor positions; latency buffers after multiple wraparounds and resets; and 1,000 monitor visibility toggles with one blocked sample. Older deliveries, cancellation, exceptions, and Flutter pause/resume are also tested.
+Results from the initial optimization stage, before subsequent UI, session shutdown, and looped repetition changes:
 
-Resultados de la etapa inicial de optimización, antes de los cambios posteriores
-de interfaz, cierre de sesión y repetición en bucle:
+- `scripts/Build.ps1 -Release`: completed successfully; includes Flutter analysis, tests, Android lint, and APK build.
+- Flutter: analysis completed without issues and **81 tests passed**.
+- JVM: **858 tests, zero failures, and zero skipped tests** in the reports from the modules checked by the script; Gradle reused tasks that were still up to date.
+- Python tools: **21 tests passed**; architecture checks and production ABI JSON validation passed.
+- C++: **16 checks passed** using g++ on Debian/WSL. These include actual waiting, stopping, renewal, expiration without a consumer, and stopping before waiting. The harness also passed 25 consecutive runs without failures.
+- Release APK built for all three configured architectures. All **15 native libraries** passed verification, including the 16 KB page-size requirement for 64-bit architectures.
+- `git diff --check`: passed.
 
-- `scripts/Build.ps1 -Release`: completado correctamente; incluye análisis
-  Flutter, pruebas, lint Android y construcción del APK.
-- Flutter: análisis sin incidencias y **81 pruebas correctas**.
-- JVM: **858 pruebas, cero fallos y cero omitidas** en los informes de los módulos
-  comprobados por el script; Gradle reutilizó tareas que seguían vigentes.
-- Herramientas Python: **21 pruebas correctas**; comprobación de arquitectura y
-  ABI JSON de producción correctas.
-- C++: **16 comprobaciones correctas** con g++ en Debian/WSL. Incluyen espera
-  real, parada, renovación, vencimiento sin consumidor y parada previa a la
-  espera. El harness también pasó 25 repeticiones consecutivas, sin fallos.
-- APK release construido para las tres arquitecturas configuradas. Comprobación
-  de sus **15 bibliotecas nativas** correcta, incluido el requisito de páginas
-  de 16 KB en las arquitecturas de 64 bits.
-- `git diff --check`: correcto.
+APK: `build/app/outputs/flutter-apk/app-release.apk`. Logs from the complete run and harness: `build/performance-release-build.log` and `build/performance-native-tests.json`. An initial lint attempt found unescaped Windows paths in `android/local.properties`; the official script normalized them, and the final lint run passed.
 
-APK: `build/app/outputs/flutter-apk/app-release.apk`. Logs de la ejecución completa
-y del harness: `build/performance-release-build.log` y
-`build/performance-native-tests.json`. Un intento inicial de lint encontró rutas
-Windows sin escapar en `android/local.properties`; el script oficial las
-normalizó y la ejecución final de lint pasó.
+### Subsequent Update Verification
 
-### Comprobación posterior de la actualización
+The local build incorporating the session shutdown and UI improvements, along with the repetition loop, passed **103 Flutter tests** and **901 JVM tests**, with zero failures or skipped tests in the module reports. `scripts/Build.ps1 -Release` completed analysis, tests, lint, and APK generation; the ABI JSON guard inspected 139 classes. A clean build and the same checks also completed successfully with the new `dev.uwumouse.app` application ID for version 0.3.4. All 16 C++ capture checks passed again using g++ on Debian/WSL.
+The APK was installed on the phone, and the repetition loop was tested using a temporary in-memory profile and the independent InputLab receiver. It continued after the input was released, the one-second timer expired, stopped after another press, and was canceled when the app was paused. The receiver recorded **47 touch events**, zero sequence errors, and zero pending contacts. The engine finished with no active repetition tasks; saved profiles were preserved, and the temporary laboratory app was removed.
+This was synthetic input through the actual compositor and injector, not a multi-hour gaming session or an input-to-photon latency measurement.
 
-La compilación local que incorporó las mejoras de cierre e interfaz y el bucle
-de repetición aprobó **103 pruebas Flutter** y **901 pruebas JVM**, con cero
-fallos u omitidas en los informes de los módulos. `scripts/Build.ps1 -Release`
-completó análisis, pruebas, lint y APK; el guard de ABI JSON inspeccionó 139
-clases. La compilación desde cero y los mismos controles se completaron también
-con el identificador nuevo `dev.uwumouse.app` de 0.3.4. Las 16 comprobaciones
-C++ de captura volvieron a pasar con g++ en Debian/WSL.
+## Pending Physical Validation
 
-El APK se instaló en el teléfono y se comprobó el bucle con un perfil temporal
-en memoria y el receptor InputLab independiente. Continuó después de soltar,
-venció el temporizador de un segundo, se detuvo con otra pulsación y se canceló
-al pausar. El receptor acumuló **47 eventos táctiles**, cero errores de secuencia
-y cero contactos pendientes. El motor terminó sin tareas de repetición activas;
-los perfiles guardados se conservaron y la app de laboratorio temporal se retiró.
-Fue entrada sintética a través del compositor e inyector reales, no una partida
-de varias horas ni una medición de latencia hasta la imagen.
+### Reversible Camera and Input Under Load: 0.3.6+44
 
-## Validación física pendiente
+The November 10 review found a residual of approximately 3.97 touch pixels in a `+100, -100` Free Fire input pair, caused by per-sample approximation of a position-dependent gain. Reversible curve integration and compensated summation eliminate this residual for supported inputs. The first sample after confirming DOWN is also consumed, including when returning from Suspend. Stored sensitivity is not modified; large-report processing differs from the previous approximation.
+Individual samples now use the same direct admission path as batches, without per-sample arrays. Under load, the consumer combines up to 256 contiguous samples without crossing controls, mode, or generation boundaries. The camera discards movement older than 100 ms based on its `CLOCK_MONOTONIC` timestamp, preserves recent samples, and clears precision history without releasing M1. Age logs have fixed capacity and distinguish expired samples from invalid timestamps.
+`scripts/Build.ps1 -Release` completed analysis, **103 Flutter tests and 932 JVM tests**, lint for all modules, APK generation, ABI JSON validation for 143 classes, and 16 KB alignment checks.
+A harness for the current controller processed **36 million samples**, with two virtual hours per test case at 250/1000 Hz, batch sizes of 1/4, and precision both enabled and disabled. Batches produce identical final coordinates. Opposing pairs of 1, 10, 100, and 400 units produced zero touch residual; saturation, inversion, and renewal were also verified.
+This is an algorithm simulation on a computer, without Android scheduling, temperature, or input-to-photon latency.
+On the Samsung Android 14 device with DeX connected, the `labCamera` diagnostic used a RAM profile and the independent InputLab receiver on screens **0 and 2**. Each test received **23 events**, with up to three contacts, zero errors, and zero pending contacts.
+Transition markers confirmed the exact return after opposing input pairs and batches, the rejection of a 300 ms-old sample, and camera renewal with the joystick stationary. This sequence was not injected into a game, and saved profiles were not modified.
+Private evidence is stored in `evidence/camera-0.3.6/`; local validation results are available in `build/camera-optimized-final-validation.log` and `build/camera-optimized-results.jsonl`.
 
-### Cámara reversible y entrada bajo carga: 0.3.6+44
+### Custom Resolution: 0.3.7+45
 
-La revisión del 10 de noviembre encontró un residuo de aproximadamente 3,97
-píxeles táctiles en una pareja `+100, -100` de Free Fire, debido a la aproximación
-por muestra de una ganancia dependiente de la posición. La integración reversible
-de la curva y su suma compensada eliminan ese residuo sobre entradas admitidas.
-También se consume la primera muestra después de confirmar el DOWN, incluida
-la vuelta de Suspender. No se modifica la sensibilidad guardada; el recorrido de
-reportes grandes cambia respecto de la aproximación anterior.
+The System settings adjustment uses cold WMS operations, outside the injector monitor. It does not add resolution queries to the camera, drawing, or input loop. The app and backend retain at most one operation in flight and a bounded amount of pending work; their workers expire after ten seconds without work.
+The form does not retain closed views while waiting for a result. Since version 0.3.8+46, this feature resides in System: it releases capture while editing and does not launch another Activity.
+The release build completed **103 Flutter tests and 964 JVM tests**, including 32 new resolution tests using simulated WMS access, processes, and journal operations. These cover verification, rollback, reused identity, previous overrides, external changes, and admission while contacts/keys/capture are pending, as well as shutdown of legacy producers and partial restoration.
+Lint, architecture checks, ABI JSON validation for 143 classes, and native library alignment also passed.
+The framework test suite now includes an eleventh test that modifies only one app-owned virtual display, restores its size, and verifies that neither the primary display nor another virtual display changes.
 
-Las muestras aisladas ya usan la misma admisión directa que los lotes, sin arrays
-por muestra. Bajo carga, el consumidor une hasta 256 muestras contiguas sin
-cruzar controles, modo o generación. La cámara descarta movimiento con más de
-100 ms desde su timestamp `CLOCK_MONOTONIC`, conserva las muestras recientes
-y limpia el historial de precisión sin soltar M1. Los registros de edad tienen
-capacidad fija y distinguen muestras vencidas de timestamps inválidos.
+### Extended Gaming Sessions
 
-`scripts/Build.ps1 -Release` completó análisis, **103 pruebas Flutter y 932 JVM**,
-lint de todos los módulos, APK, ABI JSON de 143 clases y alineación de 16 KB.
-Un harness del controlador actual procesó **36 millones de muestras**, con dos
-horas virtuales por caso a 250/1000 Hz, lotes de 1/4 y precisión activada y
-desactivada. Los lotes producen las mismas coordenadas finales. Las parejas
-opuestas de 1, 10, 100 y 400 unidades tuvieron residuo táctil cero; se verificaron
-además saturación, inversión y renovación. Es una simulación de algoritmo en el
-ordenador, sin planificación Android, temperatura ni latencia hasta imagen.
+The review and automated tests do not certify stability over several hours. An extended gaming session still needs to be performed using the optimized APK and the same profile, polling frequency, peripherals, and thermal conditions, comparing equivalent intervals with the FPS monitor enabled and disabled.
+It is advisable to record CPU and memory usage of the app's own processes, thread count, queue depth and age, IPC percentiles, capture renewals, and contact state.
+The existing scripts `scripts/Measure-OwnProcesses.ps1`, `scripts/Measure-InputLatency.ps1`, and `scripts/Measure-NativeCaptureRate.ps1` allow bounded observations; their internal percentiles do not measure mouse-to-photon latency.
+During that session, the following scenarios should be checked:
 
-En el Samsung Android 14 con DeX conectado, el diagnóstico `labCamera` utilizó
-un perfil RAM y el receptor InputLab independiente en las pantallas **0 y 2**.
-Cada prueba recibió **23 eventos**, hasta tres contactos, cero errores y cero
-contactos pendientes. Los marcadores de transiciones confirmaron el retorno
-exacto tras la pareja opuesta y el lote, descarte de una muestra de 300 ms y
-renovación de cámara con el joystick inmóvil. No se inyectó esta secuencia en un
-juego ni se modificaron perfiles guardados. Evidencia privada en
-`evidence/camera-0.3.6/`; validación local en
-`build/camera-optimized-final-validation.log` y
-`build/camera-optimized-results.jsonl`.
+- Long pauses.
+- Simultaneous WASD/M1/M2 input.
+- Camera/cursor switching.
+- Menu interactions.
+- Saving/canceling edits.
+- Loss of focus.
+- Peripheral disconnection.
+- Shutdown with no pending contacts.
 
-### Resolución personalizada: 0.3.7+45
-
-El ajuste de Sistema utiliza operaciones frías de WMS, fuera del monitor del
-inyector. No añade consultas de resolución a la cámara, al dibujo ni al bucle de
-entrada. La app y el backend conservan como máximo una operación en vuelo y
-trabajo pendiente acotado; sus workers expiran tras diez segundos sin trabajo.
-El formulario no retiene vistas cerradas mientras espera un resultado. Desde
-0.3.8+46 reside en Sistema: libera la captura al editar y no abre otra Activity.
-
-La compilación release completó **103 pruebas Flutter y 964 pruebas JVM**,
-incluidas 32 nuevas de resolución con acceso WMS, procesos y diario simulados. Cubren
-verificación, rollback, identidad reutilizada, override previo, cambio externo y
-admisión con contactos/teclas/captura pendientes, cierre de productores heredados
-y restauración parcial. También aprobaron lint,
-arquitectura, ABI JSON de 143 clases y la alineación de las bibliotecas nativas.
-La suite de framework incorpora una undécima prueba que modifica únicamente
-una pantalla virtual propia, restaura su tamaño y comprueba que no cambien la
-principal ni otra pantalla virtual.
-
-### Partidas prolongadas
-
-La revisión y las pruebas automáticas no certifican estabilidad durante horas.
-Falta ejecutar una partida prolongada con el APK optimizado y el mismo perfil,
-frecuencia, periféricos y condiciones térmicas, comparando intervalos equivalentes
-con monitor FPS activado y desactivado.
-
-Conviene registrar CPU y memoria de los procesos propios, número de hilos,
-profundidad y edad de cola, percentiles de IPC, renovaciones de captura y estado
-de contactos. Los scripts existentes `scripts/Measure-OwnProcesses.ps1`,
-`scripts/Measure-InputLatency.ps1` y `scripts/Measure-NativeCaptureRate.ps1`
-permiten observaciones delimitadas; sus percentiles internos no miden la latencia
-desde el ratón hasta la imagen.
-
-En esa sesión deben comprobarse pausas largas, WASD/M1/M2 simultáneos, cambio
-cámara/cursor, menú, guardar/cancelar edición, pérdida de foco, desconexión del
-periférico y cierre sin contactos pendientes. La instalación y la prueba breve
-de repetición descritas arriba no sustituyen esa observación prolongada.
+The installation and brief repetition test described above do not replace this extended observation.

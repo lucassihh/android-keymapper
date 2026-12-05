@@ -1301,7 +1301,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             }
         } else if(primaryChanged && !down && cursorBlockedClick) {
             cursorBlockedClick=false
-            SessionController.pause("Cursor fuera del juego; entrada devuelta a Android")
+            // SessionController.pause("Cursor fuera del juego; entrada devuelta a Android")
         }
         if(event.actionMasked==MotionEvent.ACTION_CANCEL) SessionController.pause("Gesto del cursor cancelado")
     }
