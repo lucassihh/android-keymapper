@@ -36,6 +36,19 @@ class CursorPointPolicyTest {
         assertFalse(CursorPointPolicy.allows(Float.NaN,100f,game,emptyList()))
         assertFalse(CursorPointPolicy.allows(100f,100f,null,emptyList()))
     }
+    @Test fun freeCursorUsesTheWholeDisplayButLockedAimUsesTheGameWindow() {
+        val game=PointerBounds(100f,80f,900f,700f)
+        val display=PointerBounds(0f,0f,1000f,800f)
+
+        assertFalse(CursorPointPolicy.allows(50f,400f,game,emptyList(),display))
+        assertTrue(CursorPointPolicy.allows(50f,400f,game,emptyList(),display,fullDisplay=true))
+        assertFalse(CursorPointPolicy.allows(950f,400f,game,emptyList(),display,fullDisplay=true))
+
+        assertFalse(CursorPointPolicy.allowsFrame(0,floatArrayOf(50f),floatArrayOf(400f),
+            game,emptyList(),display=display,fullDisplay=false))
+        assertTrue(CursorPointPolicy.allowsFrame(0,floatArrayOf(50f),floatArrayOf(400f),
+            game,emptyList(),display=display,fullDisplay=true))
+    }
     @Test fun aCoveredPointCannotBeInjectedIntoTheGame() {
         val game=PointerBounds(0f,0f,2316f,1080f)
         val cover=listOf(PointerBounds(0f,0f,2316f,68f),PointerBounds(2000f,100f,2200f,300f))

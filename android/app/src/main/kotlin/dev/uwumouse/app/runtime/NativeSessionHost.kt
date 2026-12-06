@@ -1297,7 +1297,8 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 cursorUiOwned=true;GameCoordinator.cursorBubbleTouch(MotionEvent.ACTION_DOWN,cursorX,cursorY)
                 return
             }
-            if(!CursorPointPolicy.allows(cursorX,cursorY,cursorTarget,cursorBlocked,windowContext.displayBounds)) {
+            if(!CursorPointPolicy.allows(cursorX,cursorY,cursorTarget,cursorBlocked,windowContext.displayBounds,
+                fullDisplay=true)) {
                 cursorBlockedClick=true;return
             }
             cursorGameDown=true
@@ -1317,7 +1318,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         val snapshot=windowContext
         if(snapshot.displayId!=SessionController.targetDisplayId) return false
         return CursorPointPolicy.allowsFrame(frame.action,frame.xs,frame.ys,snapshot.targetBounds,snapshot.blockedBounds,
-            frame.ids,virtualCameraAdmitted,snapshot.displayBounds)
+            frame.ids,virtualCameraAdmitted,snapshot.displayBounds,fullDisplay=SessionController.cursorMode)
     }
     private data class InputDeviceRead(val snapshot:InputDeviceSnapshot?,val error:String?=null)
     /** Cold callback work only. Absolute X/Y ranges may follow DeX viewports; mapping uses relative axes. */
