@@ -969,11 +969,18 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         contextSystemWindowCount=systemWindows.size
         contextCoveringSystemPackage=coveringPackage
         contextCheckedUptime=capturedUptime
-        // This cached property also gates awaitTarget/armProfile. Focus alone must not arm a
-        // session while an external window, even of unknown type, covers the application.
+        // Strict-mode admission still treats a covering external window as a barrier.
+        // Active free-cursor sessions use the separate, narrower policy below.
         val displayReady=getSystemService(DisplayManager::class.java).getDisplay(displayId)?.state==android.view.Display.STATE_ON
         val locked=getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        val confirmed=displayReady && !locked && SessionPolicy.authorizedContext(target,foreground,ownEditor,targetWindow!=null,blocked)
+        // Free cursor mode is intentionally resilient to Android/system windows covering
+        // the game. Keep the game window as the authorization anchor, but do not revoke
+        // capture merely because focus moved to the notification shade or another overlay.
+        // Aim/camera keeps the stricter foreground + covering-window policy.
+        val cursorMode=SessionController.cursorMode
+        val confirmed=if(cursorMode)
+            SessionPolicy.authorizedCursorContext(targetWindow!=null,displayReady,locked)
+        else displayReady && !locked && SessionPolicy.authorizedContext(target,foreground,ownEditor,targetWindow!=null,blocked)
         val brokerFocusAgeMs=maxOf(SystemClock.uptimeMillis()-focusQueryStarted,
             SystemClock.uptimeMillis()-(nativeContext?.getLong("capturedUptimeMs",0L) ?: 0L))
         val presentation=editingPresentation
@@ -1040,8 +1047,13 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             displayBounds,contextWindows,blockedWindows,capturedUptime,brokerFocusAgeMs,editorPresentationAllowed,editingPresentation,taskPresence)
         resolutionSettingsPresentationAllowed=resolutionSettingsPresentationFor(nextWindowContext,GameCoordinator.resolutionPanelVisible,capturedUptime)
         windowContext=nextWindowContext
-        currentApplicationPackage=if(confirmed) target else if(blocked || foreground==target) null else foreground
-        if(blocked && (SessionController.active || SessionController.armed)) SessionController.pause(contextBlockReason)
+        // Do not report the game as the actual foreground app merely because cursor mode
+        // deliberately tolerates an Android overlay. Runtime admission and foreground identity
+        // are separate facts; callers that require the app to be foreground must still see that.
+        currentApplicationPackage=if(confirmed && foreground==target) target
+            else if(blocked || foreground==target) null else foreground
+        if(blocked && !cursorMode && (SessionController.active || SessionController.armed))
+            SessionController.pause(contextBlockReason)
         SessionController.targetChanged(confirmed)
         if(!confirmed) forceMouseOff(if(blocked) "system_window_cover" else "focus_lost")
         GameCoordinator.observeTargetLifecycle(taskPresence,capturedUptime,displayReady,locked)
@@ -1136,7 +1148,8 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                         throw CursorGeometryUnavailable("No se pudo consultar el tamaño de la pantalla del cursor; vuelve a pulsar Jugar",failure)
                     }
                     val oldX=cursorX;val oldY=cursorY
-                    val area=if(menuPointer) PointerBounds(0f,0f,viewport.width().toFloat(),viewport.height().toFloat())
+                    val fullDisplay=PointerBounds(0f,0f,viewport.width().toFloat(),viewport.height().toFloat())
+                    val area=if(menuPointer || SessionController.cursorMode) fullDisplay
                         else SessionController.cursorEntryBounds(target)
                     if(!cursorPosition.begin(area,viewport.width(),viewport.height()))
                         throw CursorGeometryUnavailable("El tamaño de la pantalla del cursor no es válido; vuelve a pulsar Jugar")
@@ -1298,7 +1311,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 return
             }
             if(!CursorPointPolicy.allows(cursorX,cursorY,cursorTarget,cursorBlocked,windowContext.displayBounds,
-                fullDisplay=true)) {
+                    ignoreBlocked=SessionController.cursorMode)) {
                 cursorBlockedClick=true;return
             }
             cursorGameDown=true
@@ -1318,7 +1331,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         val snapshot=windowContext
         if(snapshot.displayId!=SessionController.targetDisplayId) return false
         return CursorPointPolicy.allowsFrame(frame.action,frame.xs,frame.ys,snapshot.targetBounds,snapshot.blockedBounds,
-            frame.ids,virtualCameraAdmitted,snapshot.displayBounds,fullDisplay=SessionController.cursorMode)
+            frame.ids,virtualCameraAdmitted,snapshot.displayBounds,ignoreBlocked=SessionController.cursorMode)
     }
     private data class InputDeviceRead(val snapshot:InputDeviceSnapshot?,val error:String?=null)
     /** Cold callback work only. Absolute X/Y ranges may follow DeX viewports; mapping uses relative axes. */

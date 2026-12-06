@@ -28,6 +28,14 @@ object SessionPolicy {
             (foregroundApplication==target || (ownEditorFocused && targetWindowVisible && foregroundApplication==null))
 
     /**
+     * Cursor mode may remain active while Android places another window above the game.
+     * The real game window must still exist on the selected display, and the display must
+     * remain interactive/unlocked. This is deliberately separate from camera/Aim admission.
+     */
+    fun authorizedCursorContext(targetWindowVisible:Boolean,displayReady:Boolean,locked:Boolean):Boolean =
+        targetWindowVisible && displayReady && !locked
+
+    /**
      * Retains only an idle editor's presentation when Android omits its covered application.
      * This never authorizes injection, supplies target bounds or replaces authorizedContext.
      * The caller also rejects a locked/disconnected display or a focused foreign window.
