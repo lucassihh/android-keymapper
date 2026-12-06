@@ -24,3 +24,19 @@ The complete historical notes
 - Cliques e novos contatos podem usar as bordas do display quando a janela de destino está confirmada.
 - Mantido o bloqueio de pontos cobertos por janelas externas e a exigência de uma janela de destino válida.
 - Adicionados diagnósticos de `displayBounds` e testes para bordas esquerda/direita, limites físicos e overlays.
+
+## [Unreleased] — Cursor task-based admission
+
+### Changed
+- O modo Cursor livre deixa de depender do jogo estar em primeiro plano ou de sua janela continuar visível na lista de janelas do Android.
+- A autorização do Cursor passa a depender de uma consulta válida que confirme a existência da tarefa do jogo, além de manter o display ligado e desbloqueado.
+- Quando o Android omitir temporariamente a janela do jogo (por exemplo, ao abrir a barra de notificações), o Cursor livre utiliza a resolução completa do display como viewport.
+- O modo Aim mantém a validação original de foco, janela visível e sobreposição.
+
+### Tests
+- Atualizados os testes de política para exigir identidade de pacote e presença confirmada da tarefa no modo Cursor.
+- Incluídos casos negativos para consulta inválida, pacote divergente, tarefa encerrada, display desligado e dispositivo bloqueado.
+
+### Validation
+- `tools/check_architecture.py`: aprovado.
+- Testes Gradle: não executados; o wrapper tentou baixar Gradle 9.5.0, mas o ambiente estava sem acesso DNS à distribuição.

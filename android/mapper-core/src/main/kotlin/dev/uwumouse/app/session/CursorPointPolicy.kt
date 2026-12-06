@@ -8,10 +8,10 @@ data class PointerBounds(val left:Float,val top:Float,val right:Float,val bottom
 }
 object CursorPointPolicy {
     /**
-     * The selected game window is required as an authorization anchor, but it is not
-     * necessarily the full interactive viewport (Android may report decor/cutout insets).
-     * New touches are therefore bounded by the real display when it is available. In free
-     * cursor mode the caller may ignore covered-window bounds; strict modes keep them excluded.
+     * Strict modes use the selected game window as their authorization/coordinate anchor.
+     * Free cursor mode may instead receive the full display as its target viewport when the
+     * task is still running but Android temporarily omits the game's WindowInfo. New touches
+     * remain bounded by the real display; free cursor may ignore covered-window bounds.
      */
     fun allows(x:Float,y:Float,target:PointerBounds?,blocked:List<PointerBounds>,
                display:PointerBounds?=null,ignoreBlocked:Boolean=false):Boolean {
@@ -29,8 +29,8 @@ object CursorPointPolicy {
         val newPointer=if(kind==5) action ushr 8 else -1
         return xs.indices.all { index ->
             // Only the already admitted camera continues its UID-targeted gesture outside.
-            // A new DOWN/POINTER_DOWN remains inside the real display viewport and
-            // outside every known higher-layer window; a target window must still exist.
+            // A new DOWN/POINTER_DOWN remains inside the supplied viewport. Strict callers
+            // supply game bounds; free-cursor callers may supply full display bounds.
             val continuation=virtualCameraAdmitted && ids.size==xs.size && ids[index]==TouchCoordinatePolicy.CAMERA_ID &&
                 (kind==2 || (kind==5 && index!=newPointer))
             if(continuation) xs[index].isFinite() && ys[index].isFinite() &&

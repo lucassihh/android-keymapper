@@ -115,12 +115,14 @@ class SessionPolicyTest {
     }
 
     @Test fun freeCursorContextSurvivesForeignFocusAndSystemWindowCover() {
-        // Unlike Aim, free cursor mode only needs the selected game window to remain present
-        // on an interactive, unlocked display. Foreground ownership/overlay metadata is ignored.
-        assertTrue(SessionPolicy.authorizedCursorContext(targetWindowVisible=true,displayReady=true,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(targetWindowVisible=false,displayReady=true,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(targetWindowVisible=true,displayReady=false,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(targetWindowVisible=true,displayReady=true,locked=true))
+        // Free cursor mode is authorized by a fresh, matching running-task query rather
+        // than foreground ownership or the continued presence of a visible game window.
+        assertTrue(SessionPolicy.authorizedCursorContext(true,true,true,displayReady=true,locked=false))
+        assertFalse(SessionPolicy.authorizedCursorContext(false,true,true,displayReady=true,locked=false))
+        assertFalse(SessionPolicy.authorizedCursorContext(true,false,true,displayReady=true,locked=false))
+        assertFalse(SessionPolicy.authorizedCursorContext(true,true,false,displayReady=true,locked=false))
+        assertFalse(SessionPolicy.authorizedCursorContext(true,true,true,displayReady=false,locked=false))
+        assertFalse(SessionPolicy.authorizedCursorContext(true,true,true,displayReady=true,locked=true))
         // The strict Aim policy remains unchanged.
         assertFalse(SessionPolicy.authorizedContext(targetPackage,"com.android.systemui",false,true,true))
     }

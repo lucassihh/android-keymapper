@@ -942,6 +942,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         },target,previous,displayId)
         val targetFrame=targetWindow?.frame
         val targetBounds=targetFrame?.let { PointerBounds(it.left.toFloat(),it.top.toFloat(),it.right.toFloat(),it.bottom.toFloat()) }
+        val cursorMode=SessionController.cursorMode
         // Window frames can be inset by Android decor/cutouts even while the game owns
         // the complete display. Keep the real display viewport separate from targetBounds.
         val displayBounds=runCatching { TargetDisplayGeometry.read(this,displayId) }.getOrNull()?.let {
@@ -973,13 +974,16 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         // Active free-cursor sessions use the separate, narrower policy below.
         val displayReady=getSystemService(DisplayManager::class.java).getDisplay(displayId)?.state==android.view.Display.STATE_ON
         val locked=getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        // Free cursor mode is intentionally resilient to Android/system windows covering
-        // the game. Keep the game window as the authorization anchor, but do not revoke
-        // capture merely because focus moved to the notification shade or another overlay.
-        // Aim/camera keeps the stricter foreground + covering-window policy.
-        val cursorMode=SessionController.cursorMode
+        // Free cursor mode is authorized by the game's task identity, not its foreground
+        // window. Android may omit the game's WindowInfo while SystemUI (notification shade,
+        // quick settings, permission sheet) is on top. A fresh task query proves that the
+        // selected game is still running; display state/lock checks remain mandatory.
+        // Aim/camera keeps the stricter visible-window + foreground + covering-window policy.
+        val taskQueryValid=focused?.getBoolean("targetTaskQueryValid")==true
+        val taskPackageMatches=focused?.getString("targetTaskPackage")==target
+        val taskPresent=focused?.getBoolean("targetTaskPresent")==true
         val confirmed=if(cursorMode)
-            SessionPolicy.authorizedCursorContext(targetWindow!=null,displayReady,locked)
+            SessionPolicy.authorizedCursorContext(taskQueryValid,taskPackageMatches,taskPresent,displayReady,locked)
         else displayReady && !locked && SessionPolicy.authorizedContext(target,foreground,ownEditor,targetWindow!=null,blocked)
         val brokerFocusAgeMs=maxOf(SystemClock.uptimeMillis()-focusQueryStarted,
             SystemClock.uptimeMillis()-(nativeContext?.getLong("capturedUptimeMs",0L) ?: 0L))
@@ -1043,7 +1047,11 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             resolutionSettingsAnchor=ResolutionSettingsPresentationAnchor(target,targetFrame)
         // Publish before targetChanged: it can synchronously refresh presentation.
         // Neither this flag nor its historical anchor participates in confirmed/bounds.
-        val nextWindowContext=CachedWindowContext(displayId,focusedDisplay,trustedFocus,target,targetWindow,currentRoot,foreground,targetBounds,blockedBounds,
+        // When the game task is alive but Android temporarily hides its application window,
+        // free cursor input still uses the complete physical display as its coordinate viewport.
+        // Aim retains the actual selected game-window bounds and all strict admission checks.
+        val inputTargetBounds=targetBounds ?: if(cursorMode) displayBounds else null
+        val nextWindowContext=CachedWindowContext(displayId,focusedDisplay,trustedFocus,target,targetWindow,currentRoot,foreground,inputTargetBounds,blockedBounds,
             displayBounds,contextWindows,blockedWindows,capturedUptime,brokerFocusAgeMs,editorPresentationAllowed,editingPresentation,taskPresence)
         resolutionSettingsPresentationAllowed=resolutionSettingsPresentationFor(nextWindowContext,GameCoordinator.resolutionPanelVisible,capturedUptime)
         windowContext=nextWindowContext
@@ -1135,7 +1143,8 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             try {
                 if(cursorPresentationActive && cursorPresentationForMenu!=menuPointer) clearCursorInteraction(hideVisual=false)
                 if(!cursorPresentationActive) {
-                    val target=cursorTarget ?: throw CursorGeometryUnavailable("No se pudo confirmar la ventana del cursor; vuelve a pulsar Jugar")
+                    val target=cursorTarget ?: (if(SessionController.cursorMode) windowContext.displayBounds else null)
+                        ?: throw CursorGeometryUnavailable("No se pudo confirmar la geometría del cursor; vuelve a pulsar Jugar")
                     // A menu can capture the mouse before the first profile has ever armed.
                     // Its viewport belongs to this display's window context, not an engine
                     // session's zero or stale calibration dimensions. Query on admission only.
