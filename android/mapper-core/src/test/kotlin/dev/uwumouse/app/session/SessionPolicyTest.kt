@@ -98,6 +98,34 @@ class SessionPolicyTest {
         }
     }
 
+    @Test fun narrowFullHeightSystemUiSideStripsDoNotRejectGameEdgeTouches() {
+        val game=ContextWindowFrame(0,3,0,0,2340,1080)
+        val left=ContextWindowCandidate(3,"com.android.systemui",ContextWindowFrame(0,4,0,0,141,1080))
+        val right=ContextWindowCandidate(3,"com.android.systemui",ContextWindowFrame(0,4,2199,0,2340,1080))
+        val edges=listOf(left,right)
+        for(edge in edges) {
+            assertTrue(SessionPolicy.potentiallyBlockingWindow(game,edge,targetPackage,ownPackage))
+            assertTrue(SessionPolicy.isPeripheralSystemEdgeWindow(game,edge))
+            assertFalse(SessionPolicy.blocksTouchPoints(game,edge,targetPackage,ownPackage))
+        }
+        val blockedPoints=edges.filter { SessionPolicy.blocksTouchPoints(game,it,targetPackage,ownPackage) }
+            .map { PointerBounds(it.frame.left.toFloat(),it.frame.top.toFloat(),it.frame.right.toFloat(),it.frame.bottom.toFloat()) }
+        val gameBounds=PointerBounds(0f,0f,2340f,1080f)
+        assertTrue(CursorPointPolicy.allowsFrame(0,floatArrayOf(50f),floatArrayOf(500f),gameBounds,blockedPoints))
+        assertTrue(CursorPointPolicy.allowsFrame(0,floatArrayOf(2300f),floatArrayOf(500f),gameBounds,blockedPoints))
+        val blockedMiddle=ContextWindowCandidate(3,"com.android.systemui",
+            ContextWindowFrame(0,4,900,0,1040,1080))
+        assertFalse(SessionPolicy.isPeripheralSystemEdgeWindow(game,blockedMiddle))
+        assertTrue(SessionPolicy.blocksTouchPoints(game,blockedMiddle,targetPackage,ownPackage))
+        val nonSystem=left.copy(packageName="com.samsung.android.game.gametools")
+        assertFalse(SessionPolicy.isPeripheralSystemEdgeWindow(game,nonSystem))
+        assertTrue(SessionPolicy.blocksTouchPoints(game,nonSystem,targetPackage,ownPackage))
+        // The edge exemption never turns a foreign full-screen cover into an authorized context.
+        assertNull(SessionPolicy.coveringWindow(game,listOf(left),targetPackage,ownPackage))
+        val fullCover=left.copy(frame=game.copy(layer=5))
+        assertEquals(fullCover,SessionPolicy.coveringWindow(game,listOf(fullCover),targetPackage,ownPackage))
+    }
+
     @Test fun partialExternalWindowsKeepContextButStillRejectDownAtCoveredPoints() {
         val candidates=listOf(
             external(frame=target.copy(layer=5,left=0,right=100)),

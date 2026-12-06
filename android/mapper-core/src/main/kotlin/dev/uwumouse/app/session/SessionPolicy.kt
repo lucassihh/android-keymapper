@@ -82,6 +82,42 @@ object SessionPolicy {
         target.displayId>=0 && candidate.frame.displayId==target.displayId && candidate.frame.layer>target.layer &&
             candidate.packageName!=ownPackage && candidate.packageName!=targetPackage
 
+    /**
+     * Android/Samsung may expose narrow, full-height SystemUI edge-gesture strips as
+     * TYPE_SYSTEM windows. They are not overlays covering the game surface: targeted
+     * injection is still addressed to the game's UID. Exempt only these tightly bounded
+     * side strips from per-point rejection; every other external window remains blocked.
+     *
+     * Keep this separate from potentiallyBlockingWindow so a genuinely focused foreign
+     * window or a full-window cover continues to trip the global context barrier.
+     */
+    fun isPeripheralSystemEdgeWindow(target:ContextWindowFrame,candidate:ContextWindowCandidate):Boolean {
+        val frame=candidate.frame
+        if(candidate.type!=3 || candidate.packageName!="com.android.systemui" ||
+            target.displayId<0 || frame.displayId!=target.displayId ||
+            frame.layer<=target.layer || target.right<=target.left || target.bottom<=target.top ||
+            frame.right<=frame.left || frame.bottom<=frame.top) return false
+        val targetWidth=(target.right-target.left).toDouble()
+        val targetHeight=(target.bottom-target.top).toDouble()
+        val edgeTolerance=targetWidth*0.02
+        val edgeWidth=targetWidth*0.08+edgeTolerance
+        val leftEdge=frame.left<=target.left+edgeTolerance &&
+            frame.right<=target.left+edgeWidth
+        val rightEdge=frame.right>=target.right-edgeTolerance &&
+            frame.left>=target.right-edgeWidth
+        val narrow=(frame.right-frame.left).toDouble()<=targetWidth*0.08
+        val tall=(frame.bottom-frame.top).toDouble()>=targetHeight*0.75
+        return (leftEdge || rightEdge) && narrow && tall &&
+            frame.top<=target.top+targetHeight*0.125 &&
+            frame.bottom>=target.bottom-targetHeight*0.125
+    }
+
+    /** Windows that reject individual touch points; peripheral SystemUI gesture strips are exempt. */
+    fun blocksTouchPoints(target:ContextWindowFrame,candidate:ContextWindowCandidate,
+                          targetPackage:String,ownPackage:String):Boolean =
+        potentiallyBlockingWindow(target,candidate,targetPackage,ownPackage) &&
+            !isPeripheralSystemEdgeWindow(target,candidate)
+
     fun coveringWindow(target:ContextWindowFrame,candidates:List<ContextWindowCandidate>,
                        targetPackage:String,ownPackage:String):ContextWindowCandidate? = candidates.firstOrNull {
         potentiallyBlockingWindow(target,it,targetPackage,ownPackage) && windowFullyCoversTarget(target,it.frame)

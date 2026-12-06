@@ -1143,7 +1143,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         val targetBounds=targetFrame?.let { PointerBounds(it.left.toFloat(),it.top.toFloat(),it.right.toFloat(),it.bottom.toFloat()) }
         val candidates=contextWindows.map { ContextWindowCandidate(it.type,it.packageName,it.frame) }
         val blockedWindows=if(targetFrame==null) emptyList() else contextWindows.filterIndexed { index,_ ->
-            SessionPolicy.potentiallyBlockingWindow(targetFrame,candidates[index],target,packageName)
+            SessionPolicy.blocksTouchPoints(targetFrame,candidates[index],target,packageName)
         }
         val blockedBounds=blockedWindows.map { candidate -> candidate.frame.let {
             PointerBounds(it.left.toFloat(),it.top.toFloat(),it.right.toFloat(),it.bottom.toFloat())
