@@ -1,3 +1,14 @@
+:mapper-core:test
+:capture-api:test
+:capture-native:testDebugUnitTest
+:injection-api:testDebugUnitTest
+:injection-runtime:testDebugUnitTest
+:window-context:testDebugUnitTest
+:backend-host:testDebugUnitTest
+:presentation:testDebugUnitTest
+:activation-transport:testDebugUnitTest
+:app:testDebugUnitTest
+:inputlab:testDebugUnitTest
 :capture-native:lintDebug
 :injection-api:lintDebug
 :injection-runtime:lintDebug

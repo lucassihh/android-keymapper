@@ -57,6 +57,10 @@ class MethodChannelMapperGateway implements MapperGateway {
       _channel.invokeMethod<void>('activationCancel');
 
   @override
+  Future<void> openActivationWindow() =>
+      _channel.invokeMethod<void>('openActivationWindow');
+
+  @override
   Future<void> wirelessDebuggingSettings() =>
       _channel.invokeMethod<void>('wirelessDebuggingSettings');
 
@@ -101,6 +105,10 @@ class MethodChannelMapperGateway implements MapperGateway {
   @override
   Future<LocalProfile> renameProfile(String id, String name) =>
       _profile('renameProfile', {'id': id, 'name': name});
+
+  @override
+  Future<LocalProfile> duplicateProfile(String id) =>
+      _profile('duplicateProfile', {'id': id});
 
   @override
   Future<void> deleteProfile(String id) =>

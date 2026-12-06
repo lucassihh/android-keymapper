@@ -1,4 +1,4 @@
-﻿param([switch]$Release)
+﻿param([switch]$Release,[switch]$NativePolicyTests)
 . "$PSScriptRoot\AndroidTools.ps1"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 function Invoke-BuildStep([scriptblock]$Command, [string]$Failure) {
@@ -26,8 +26,10 @@ try {
     Invoke-BuildStep { & $flutter --version --machine | Set-Content -LiteralPath $versionFile -Encoding UTF8 } 'Flutter version query failed'
     Invoke-BuildStep { & $python.Source (Join-Path $projectRoot 'tools\check_toolchain.py') --flutter-json $versionFile } 'Shared toolchain differs from installed tools'
     Invoke-BuildStep { & $python.Source (Join-Path $projectRoot 'tools\check_architecture.py') --json } 'Architecture check failed'
+    Invoke-BuildStep { & $python.Source -m unittest discover -s tools/tests -v } 'Build helper tests failed'
     Invoke-BuildStep { & $flutter pub get --enforce-lockfile } 'pub get falló'
     Invoke-BuildStep { & $flutter analyze } 'analyze falló'
+    Invoke-BuildStep { & $flutter test } 'flutter test falló'
     if ($Release) { Invoke-BuildStep { & $flutter build apk --release } 'APK falló' }
     else { Invoke-BuildStep { & $flutter build apk --debug } 'APK falló' }
     $builtApk=if($Release) { 'build\app\outputs\flutter-apk\app-release.apk' } else { 'build\app\outputs\flutter-apk\app-debug.apk' }
@@ -52,6 +54,9 @@ try {
     try {
         Invoke-BuildStep { & .\gradlew.bat --max-workers=2 --console=plain @checkTasks } 'Validación Android falló'
     } finally { Pop-Location }
+    if($NativePolicyTests) {
+        Invoke-BuildStep { & $python.Source (Join-Path $projectRoot 'tools\test_capture_policy.py') } 'Native capture policy tests failed'
+    }
     Invoke-BuildStep {
         & $python.Source (Join-Path $projectRoot 'tools\check_android_json_abi.py') --classes (Join-Path $projectRoot 'build\mapper-core\classes\kotlin\main') --json
     } 'Android JSON ABI incompatible'

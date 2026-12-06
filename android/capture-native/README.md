@@ -1,4 +1,4 @@
-﻿# Captura evdev en proceso shell
+# Captura evdev en proceso shell
 
 `ShellEvdevCapture` implementa el contrato Kotlin de `capture-api`. Sólo abre nodos
 externos USB/Bluetooth de mouse relativo o teclado con capacidades reconocidas;
@@ -64,7 +64,9 @@ aplicado, muestras crudas/entregadas, lotes, máximo pendiente, lecturas y barre
 Pausa o pérdida descarta el movimiento pendiente; un desbordamiento detiene la
 captura en vez de perder muestras silenciosamente.
 
-Las pruebas C++ de esta política se conservan en `tools/test_capture_policy.py`, pero están desactivadas en los builds normales. Históricamente comprobaban límites de frecuencia, conservación de muestras, barreras y tipos de dispositivos.
+`python tools/test_capture_policy.py` compila y ejecuta las pruebas C++ de esta
+política con MSVC, GCC o Clang. Comprueba 8 kHz a 100/500/1000 Hz, conservación
+de muestras, barreras, cambios de frecuencia, límites y tipos de dispositivos.
 
 La librería se carga por ruta absoluta desde `Context.applicationInfo.nativeLibraryDir`.
 El APK debe extraer `libuwu_capture.so` para que el proceso shell pueda cargarla.

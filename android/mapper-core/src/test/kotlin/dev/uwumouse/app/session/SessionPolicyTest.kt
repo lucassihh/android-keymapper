@@ -114,19 +114,6 @@ class SessionPolicyTest {
         assertTrue(CursorPointPolicy.allowsFrame(3,floatArrayOf(90f),floatArrayOf(600f),null,points))
     }
 
-    @Test fun freeCursorContextSurvivesForeignFocusAndSystemWindowCover() {
-        // Free cursor mode is authorized by a fresh, matching running-task query rather
-        // than foreground ownership or the continued presence of a visible game window.
-        assertTrue(SessionPolicy.authorizedCursorContext(true,true,true,displayReady=true,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(false,true,true,displayReady=true,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(true,false,true,displayReady=true,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(true,true,false,displayReady=true,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(true,true,true,displayReady=false,locked=false))
-        assertFalse(SessionPolicy.authorizedCursorContext(true,true,true,displayReady=true,locked=true))
-        // The strict Aim policy remains unchanged.
-        assertFalse(SessionPolicy.authorizedContext(targetPackage,"com.android.systemui",false,true,true))
-    }
-
     @Test fun editorWaitsForAcknowledgedRelease() {
         assertFalse(SessionPolicy.mayEdit(3,false,false))
         assertFalse(SessionPolicy.mayEdit(0,true,false))

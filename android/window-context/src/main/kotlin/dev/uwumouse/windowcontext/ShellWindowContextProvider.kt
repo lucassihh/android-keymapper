@@ -5,6 +5,8 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
@@ -25,11 +27,17 @@ class ShellWindowContextProvider(
     private val maxAgeMs: Long = 750,
     private val onInvalid: (() -> Unit)? = null,
 ) : WindowContextProvider {
-    private data class Cache(val capturedAt: Long, val parsed: ParsedWindowSnapshot)
+    private data class Cache(
+        val capturedAt: Long,
+        val parsed: ParsedWindowSnapshot,
+        val selection: String = "unverified",
+    )
     private val closed = AtomicBoolean(false)
     private val lastDemandNanos = AtomicLong(0L)
     @Volatile private var linkageFailed = false
     private val dumper = BoundedWindowDumper()
+    val activeDumpTransport: String get() = dumper.transport
+    val activeDumpSelection: String get() = cached.selection
     private val worker: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { task ->
         Thread(task, "UwUWindowContext").apply { isDaemon = true }
     }
@@ -56,35 +64,67 @@ class ShellWindowContextProvider(
         }
         val started = SystemClock.uptimeMillis()
         val previous = cached.parsed.valid
-        val parsed = try {
+        val next = try {
             val deadline = System.nanoTime() + DUMP_TIMEOUT_MS * 1_000_000
-            val windows = dumper.dump(arrayOf("windows"), deadline, MAX_BYTES)
-            val displays = if (windows != null) dumper.dump(arrayOf("displays"), deadline, MAX_BYTES - windows.bytes) else null
-            when {
-                windows == null -> ParsedWindowSnapshot(false, reason = "dump_windows_unavailable")
-                displays == null -> ParsedWindowSnapshot(false, reason = "dump_displays_unavailable")
-                else -> WindowDumpParser.parse(windows.text, displays.text)
+            // WMS uses its own visibility predicate here, including visible system windows.
+            // Keep the same parser and independent display focus proof in both paths.
+            val visible = readWindowSnapshot("visible", deadline)
+            if (visible.valid) {
+                Cache(started, visible, "visible")
+            } else {
+                val full = readWindowSnapshot("windows", deadline)
+                Cache(started, full, if (full.valid) "windows" else "unverified")
             }
         } catch (_: LinkageError) {
             // Class initialization errors otherwise terminate a ScheduledFuture silently.
             // A broken class cannot be initialized again in this process: stop further IO.
             linkageFailed = true
-            ParsedWindowSnapshot(false, reason = "window_runtime_linkage_error")
+            Cache(started, ParsedWindowSnapshot(false, reason = "window_runtime_linkage_error"))
         } catch (_: Exception) {
             // Exception messages can contain private window metadata. Retain only fixed codes.
-            ParsedWindowSnapshot(false, reason = "dump_failed")
+            Cache(started, ParsedWindowSnapshot(false, reason = "dump_failed"))
         }
         if (closed.get()) return
-        cached = Cache(started, parsed)
-        if (previous && !parsed.valid) runCatching { onInvalid?.invoke() }
+        if (next.parsed.reason == "unknown_dump_header" || next.parsed.reason == "windows_missing_or_duplicate_footer") {
+            dumper.usePipe()
+        }
+        cached = next
+        if (previous && !next.parsed.valid) runCatching { onInvalid?.invoke() }
+    }
+
+    private fun readWindowSnapshot(selection: String, deadline: Long): ParsedWindowSnapshot {
+        val windows = dumper.dump(arrayOf(selection), deadline, MAX_BYTES)
+            ?: return ParsedWindowSnapshot(false, reason = "dump_windows_unavailable")
+        if (!WindowDumpParser.hasWindowsHeader(windows.text)) {
+            return ParsedWindowSnapshot(false, reason = "unknown_dump_header")
+        }
+        val displays = dumper.dump(arrayOf("displays"), deadline, MAX_BYTES - windows.bytes)
+            ?: return ParsedWindowSnapshot(false, reason = "dump_displays_unavailable")
+        return WindowDumpParser.parse(windows.text, displays.text)
+    }
+
+    private fun renewDemand() {
+        // Renew demand only; waking the polling worker never performs work on this caller.
+        if (!closed.get()) lastDemandNanos.set(System.nanoTime())
+    }
+
+    private fun isFresh(age: Long): Boolean = !closed.get() && age in 0..maxAgeMs
+
+    /** Check the same cached metadata as snapshot() without serializing windows to Bundles. */
+    fun admitsTargetWindow(packageName: String, displayId: Int, ownPackage: String,
+                           ownUid: Int, resolveTargetUid: () -> Int?): Boolean {
+        renewDemand()
+        val copy = cached
+        val age = SystemClock.uptimeMillis() - copy.capturedAt
+        return isFresh(age) && copy.parsed.admitsTargetWindow(packageName, displayId, ownPackage, ownUid,
+            resolveTargetUid)
     }
 
     override fun snapshot(): Bundle {
-        // Renew demand only; waking the polling worker never performs work on this caller.
-        if (!closed.get()) lastDemandNanos.set(System.nanoTime())
+        renewDemand()
         val copy = cached
         val age = SystemClock.uptimeMillis() - copy.capturedAt
-        val valid = !closed.get() && copy.parsed.valid && age in 0..maxAgeMs
+        val valid = isFresh(age) && copy.parsed.valid
         return Bundle().apply {
             putBoolean("valid", valid)
             putLong("capturedUptimeMs", copy.capturedAt)
@@ -135,7 +175,7 @@ class ShellWindowContextProvider(
 /** Two reusable daemon threads, at most one bounded dump operation; no unbounded timeout retries. */
 private class BoundedWindowDumper : AutoCloseable {
     data class Text(val text: String, val bytes: Int)
-    private class Operation(val pipe: Array<ParcelFileDescriptor>) {
+    private class Operation(val pipe: Array<ParcelFileDescriptor> = emptyArray()) {
         val accepted = AtomicBoolean(false)
         val result = ArrayBlockingQueue<Text>(1)
         fun close() { pipe.forEach { runCatching { it.close() } } }
@@ -147,12 +187,22 @@ private class BoundedWindowDumper : AutoCloseable {
     private val active = AtomicReference<Operation?>()
     private val closed = AtomicBoolean(false)
     @Volatile private var manager: IBinder? = null
+    @Volatile private var useMemoryFile = true
+    val transport: String get() = if (useMemoryFile) "memfd" else "pipe"
+
+    fun usePipe() { useMemoryFile = false }
 
     fun dump(arguments: Array<String>, deadlineNanos: Long, maxBytes: Int): Text? {
         if (closed.get() || maxBytes <= 0 || System.nanoTime() >= deadlineNanos || active.get() != null) return null
         val binder = manager ?: (Class.forName("android.os.ServiceManager")
             .getMethod("checkService", String::class.java).invoke(null, "window") as? IBinder)
             ?.also { manager = it } ?: return null
+        if (useMemoryFile) {
+            val result = dumpMemoryFile(binder, arguments, deadlineNanos, maxBytes)
+            if (result != null) return result
+            usePipe()
+            if (closed.get() || System.nanoTime() >= deadlineNanos || active.get() != null) return null
+        }
         val operation = Operation(ParcelFileDescriptor.createPipe())
         if (!active.compareAndSet(null, operation)) { operation.close(); return null }
         val completion = DumpCompletion(2) { active.compareAndSet(operation, null) }
@@ -200,9 +250,84 @@ private class BoundedWindowDumper : AutoCloseable {
         } finally { operation.close() }
     }
 
+    private fun dumpMemoryFile(binder: IBinder, arguments: Array<String>, deadlineNanos: Long, maxBytes: Int): Text? {
+        val operation = Operation()
+        if (!active.compareAndSet(null, operation)) return null
+        val completion = DumpCompletion(1) { active.compareAndSet(operation, null) }
+        var launched = false
+        try {
+            pool.execute {
+                try {
+                    if (closed.get() || System.nanoTime() >= deadlineNanos) return@execute
+                    // The worker owns this descriptor. A timeout discards the result without
+                    // closing the FD while Binder may be duplicating it for the remote writer.
+                    createBoundedMemoryFile(maxBytes).use { memory ->
+                        val descriptor = memory.fileDescriptor
+                        binder.dump(descriptor, arguments)
+                        if (closed.get() || System.nanoTime() >= deadlineNanos) return@execute
+                        // WMS writes through a Binder duplicate of the same open file description.
+                        val length = Os.lseek(descriptor, 0L, OsConstants.SEEK_CUR)
+                        if (length !in 1L..maxBytes.toLong()) return@execute
+                        val bytes = ByteArray(length.toInt())
+                        var read = 0
+                        while (read < bytes.size) {
+                            if (closed.get() || System.nanoTime() >= deadlineNanos) return@execute
+                            val count = Os.pread(descriptor, bytes, read, bytes.size - read, read.toLong())
+                            if (count <= 0) return@execute
+                            read += count
+                        }
+                        val decoder = Charsets.UTF_8.newDecoder()
+                            .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                        operation.result.offer(Text(decoder.decode(ByteBuffer.wrap(bytes)).toString(), bytes.size))
+                    }
+                } catch (_: LinkageError) {
+                    // If the runtime lacks memfd support, the next refresh uses the pipe.
+                } catch (_: Exception) {
+                    manager = null
+                } finally {
+                    completion.taskFinished()
+                }
+            }
+            launched = true
+            if (!completion.awaitUntil(deadlineNanos) || System.nanoTime() > deadlineNanos) return null
+            return operation.result.poll()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return null
+        } finally {
+            if (!launched) completion.taskFinished()
+        }
+    }
+
+    private fun createBoundedMemoryFile(maxBytes: Int): ParcelFileDescriptor {
+        // Binder's FastPrintWriter emits 8 KiB blocks. Leave that much beyond the logical
+        // limit so a rejected write at the sealed boundary is still detected by the offset.
+        val pageSize = Os.sysconf(OsConstants._SC_PAGESIZE)
+        check(pageSize in 4096L..65536L)
+        val reserved = ((maxBytes + BINDER_DUMP_WRITE_BUFFER_BYTES + pageSize - 1L) / pageSize) * pageSize
+        val descriptor = Os.memfd_create("uwu-window-dump", OsConstants.MFD_CLOEXEC or MFD_ALLOW_SEALING)
+        try {
+            Os.ftruncate(descriptor, reserved)
+            Os.fcntlInt(descriptor, F_ADD_SEALS, FIXED_LENGTH_SEALS)
+            check((Os.fcntlInt(descriptor, F_GET_SEALS, 0) and FIXED_LENGTH_SEALS) == FIXED_LENGTH_SEALS)
+            return ParcelFileDescriptor.dup(descriptor)
+        } finally {
+            runCatching { Os.close(descriptor) }
+        }
+    }
+
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         active.get()?.close()
         pool.shutdownNow()
+    }
+
+    private companion object {
+        // Linux UAPI values from linux/memfd.h and linux/fcntl.h.
+        const val MFD_ALLOW_SEALING = 0x0002
+        const val F_ADD_SEALS = 1033
+        const val F_GET_SEALS = 1034
+        const val FIXED_LENGTH_SEALS = 0x0007 // SEAL | SHRINK | GROW
+        const val BINDER_DUMP_WRITE_BUFFER_BYTES = 8192L
     }
 }

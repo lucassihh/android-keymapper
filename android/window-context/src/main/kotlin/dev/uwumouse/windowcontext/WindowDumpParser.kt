@@ -22,7 +22,33 @@ data class ParsedWindowSnapshot(
     val focusedDisplayId: Int = -1,
     val windows: List<WindowMetadata> = emptyList(),
     val reason: String = "unavailable",
-)
+) {
+    internal fun admitsTargetWindow(packageName: String, displayId: Int, ownPackage: String,
+                                    ownUid: Int, resolveTargetUid: () -> Int?): Boolean {
+        if (!valid || focusedDisplayId != displayId ||
+            (focusedPackage != packageName && focusedPackage != ownPackage)) return false
+        val targetUid = resolveTargetUid() ?: return false
+
+        var target: WindowMetadata? = null
+        var largestArea = Long.MIN_VALUE
+        for (window in windows) {
+            if (window.displayId != displayId || window.type != 1 ||
+                window.packageName != packageName || window.ownerUid != targetUid) continue
+            val area = (window.right - window.left).toLong() * (window.bottom - window.top)
+            if (area > largestArea) {
+                target = window
+                largestArea = area
+            }
+        }
+        val targetWindow = target ?: return false
+        return windows.none { window ->
+            window.displayId == displayId && window.layer > targetWindow.layer &&
+                window.ownerUid != ownUid && window.ownerUid != targetUid &&
+                window.left <= targetWindow.left && window.top <= targetWindow.top &&
+                window.right >= targetWindow.right && window.bottom >= targetWindow.bottom
+        }
+    }
+}
 
 /**
  * WMS text is not a public API. Android 14–17 retain the consumed metadata fields;
@@ -35,6 +61,7 @@ object WindowDumpParser {
     private val header = Regex("(?m)^  Window #(\\d+) Window\\{([0-9a-fA-F]{1,8})\\s+u\\d+\\s+[^\\r\\n]*\\}:[ \\t]*\\r?$")
     private val broadHeader = Regex("(?m)^  Window #")
     private val footer = Regex("(?m)^  mGlobalConfiguration=")
+    private val auxiliaryWindows = Regex("(?m)^  Hiding System Alert Windows:[ \\t]*\\r?$")
     private val topDisplay = Regex("(?m)^  mTopFocusedDisplayId=(\\d+)[ \\t]*\\r?$")
     private val displayHeader = Regex("(?m)^  Display: mDisplayId=(\\d+)[^\\r\\n]*\\r?$")
     private val focus = Regex("(?m)^  mCurrentFocus=(null|Window\\{([0-9a-fA-F]{1,8})\\s+[^\\r\\n]*\\})[ \\t]*\\r?$")
@@ -72,16 +99,26 @@ object WindowDumpParser {
         "NOTIFICATION_SHADE" to 2040, "STATUS_BAR_ADDITIONAL" to 2041,
     )
 
+    internal fun hasWindowsHeader(text: String): Boolean =
+        text.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("WINDOW MANAGER WINDOWS")
+
     fun parse(windowsText: String, displaysText: String): ParsedWindowSnapshot {
         if (windowsText.length.toLong() + displaysText.length > MAX_CHARS) return invalid("dump_too_large")
-        if (!windowsText.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("WINDOW MANAGER WINDOWS") ||
+        if (!hasWindowsHeader(windowsText) ||
             !displaysText.trimStart('\uFEFF', ' ', '\t', '\r', '\n').startsWith("WINDOW MANAGER DISPLAY CONTENTS"))
             return invalid("unknown_dump_header")
         val ending = footer.findAll(windowsText).toList().singleOrNull()
             ?: return invalid("windows_missing_or_duplicate_footer")
-        val windowSection = windowsText.substring(0, ending.range.first)
+        val beforeFooter = windowsText.substring(0, ending.range.first)
+        val auxiliary = auxiliaryWindows.findAll(beforeFooter).toList()
+        if (auxiliary.size > 1) return invalid("duplicate_auxiliary_window_section")
+        // WMS can repeat full WindowState dumps in its auxiliary hiding-alert list.
+        // Those #N entries are not part of the top-first Window #N enumeration.
+        // Keep the inventory boundary explicit; metadata in a duplicate must never
+        // complete or override the final primary window's visibility fields.
+        val windowSection = beforeFooter.substring(0, auxiliary.singleOrNull()?.range?.first ?: beforeFooter.length)
         val blocks = header.findAll(windowSection).toList()
-        if (blocks.isEmpty() || blocks.size > MAX_WINDOWS || blocks.size != broadHeader.findAll(windowSection).count())
+        if (blocks.isEmpty() || blocks.size > MAX_WINDOWS || blocks.size != broadHeader.findAll(beforeFooter).count())
             return invalid("unknown_window_headers")
         val focusedDisplay = topDisplay.findAll(windowsText).toList().singleOrNull()
             ?.groupValues?.get(1)?.toIntOrNull() ?: return invalid("missing_top_focused_display")

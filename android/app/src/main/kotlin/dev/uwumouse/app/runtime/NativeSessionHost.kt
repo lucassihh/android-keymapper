@@ -19,6 +19,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.os.Process
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import dev.uwumouse.app.session.*
 import dev.uwumouse.app.backend.BackendRegistry
 import dev.uwumouse.app.backend.IPhysicalInputCallback
@@ -41,9 +42,78 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     private val startupCaptureLosses=java.util.concurrent.ConcurrentHashMap<Long,String>()
     @Volatile private var captureAttemptEpoch=0L
     @Volatile private var captureFailure=""
+    private val optionalKeyboardCapture=OptionalKeyboardCapturePolicy()
+    private val cursorKeyboardMode=CursorKeyboardModePolicy()
+    private var keyboardContinuationManualPauseEpoch=-1L
+    val keyboardModeEnabled:Boolean get()=cursorKeyboardMode.enabled && keyboardCaptureReady() && !keyboardCursorCycleEnded()
+    val keyboardModeAvailable:Boolean get()=keyboardCaptureReady() && appliedMouseCapture &&
+        !keyboardCursorCycleEnded() && (SessionController.cursorMode || wantsMenuPointer())
+    fun prepareKeyboardMode(profileId:String,packageName:String,displayId:Int,continueCursorCycle:Boolean=false) {
+        check(Looper.myLooper()==Looper.getMainLooper())
+        updateKeyboardModeContext()
+        cursorKeyboardMode.selectOwner(profileId,packageName,displayId)
+        if(continueCursorCycle) authorizeKeyboardCaptureReplacement()
+    }
+    /** Explicit bubble action only; no pause/restart, capture change or implicit opt-in. */
+    fun toggleKeyboardMode():Boolean {
+        check(Looper.myLooper()==Looper.getMainLooper())
+        updateKeyboardModeContext()
+        val request=cursorKeyboardMode.requestToggle() ?: return false
+        return cursorKeyboardMode.apply(request)
+    }
+    private fun keyboardCursorCycleEnded()=SessionController.mode==SessionMode.STOPPED ||
+        !SessionController.targetConfirmed || SessionController.needsRecoveryContext || GameCoordinator.editorVisible ||
+        (SessionController.active && !SessionController.cursorMode) ||
+        (cursorKeyboardMode.continuationPending() && keyboardContinuationManualPauseEpoch!=SessionController.manualPauseEpoch) ||
+        (!SessionController.cursorMode && !wantsMenuPointer() && !GameCoordinator.keyboardCursorTransitionPending &&
+            !(cursorKeyboardMode.continuationPending() && SessionController.isTransitioning()))
+    // Every admitted startCapture call below requests keyboard=true. A confirmed
+    // combined lease is stronger than the cached keyboard-only capability failure.
+    private fun keyboardCaptureReady()=nativeCaptureId!=0L && !startingNativeCapture &&
+        !captureReleaseWait.pending && captureFailure.isEmpty()
+    private fun authorizeKeyboardCaptureReplacement() {
+        keyboardContinuationManualPauseEpoch=SessionController.manualPauseEpoch
+        cursorKeyboardMode.authorizeCaptureReplacement()
+    }
+    private fun updateKeyboardModeContext() {
+        if(!keyboardCursorCycleEnded() && GameCoordinator.keyboardCursorTransitionPending && keyboardCaptureReady())
+            authorizeKeyboardCaptureReplacement()
+        cursorKeyboardMode.observe(appliedMouseCapture && (SessionController.cursorMode || wantsMenuPointer()),
+            keyboardCursorCycleEnded(),keyboardCaptureReady())
+    }
+    private val captureReleaseWait=CaptureReleaseWait()
+    private var captureReleaseBackend:android.os.IBinder?=null
+    val nativeMouseCaptureReady:Boolean get()=appliedMouseCapture && nativeCaptureId!=0L
     val nativeCaptureError:String get()=CaptureFailureMessages.describe(captureFailure)
     private val motionDispatch=NativeMotionDispatchGate()
     private val pendingNativeSamples=AtomicInteger()
+    private val nativeMainCallbacks=NativeCallbackQueue<(Boolean)->Unit>()
+    @Volatile private var nativeMainDrains=0L
+    @Volatile private var nativeMainDrainedCallbacks=0L
+    @Volatile private var nativeMainMaxDrainNanos=0L
+    private val drainNativeMain:Runnable=object:Runnable {
+        override fun run() {
+            val started=System.nanoTime()
+            nativeMainDrains++
+            try {
+                // Yield to lifecycle/UI work without waiting to fill a batch. No callback
+                // overtakes another native callback. UI messages posted between arrivals
+                // may run after this drain budget; every callback rechecks current state.
+                for(ignored in 0 until 64) {
+                    val callback=nativeMainCallbacks.poll() ?: break
+                    callback(true)
+                    nativeMainDrainedCallbacks++
+                    if(System.nanoTime()-started>=4_000_000L) break
+                }
+            } finally {
+                nativeMainMaxDrainNanos=maxOf(nativeMainMaxDrainNanos,System.nanoTime()-started)
+                if(nativeMainCallbacks.finishDrain() && !main.post(this)) {
+                    abandonNativeMainCallbacks()
+                    nativeCallback.onCaptureLost(nativeCaptureId,"main_thread_unavailable")
+                }
+            }
+        }
+    }
     private var rateCapabilityBinder:android.os.IBinder?=null
     private var nativeRateSupported=false
     private var appliedMouseRateHz=0
@@ -52,6 +122,11 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     @Volatile private var directCameraBatches=0L
     @Volatile private var mainCameraBatches=0L
     @Volatile private var staleCameraBatches=0L
+    @Volatile private var directGameplayMouseFrames=0L
+    @Volatile private var directGameplayKeyFrames=0L
+    @Volatile private var staleGameplayFrames=0L
+    @Volatile private var overflowGameplayFrames=0L
+    private val nativeReleaseCheckPending=AtomicBoolean()
     @Volatile private var ignoredUnknownKeys=0L
     @Volatile private var lastUnknownScanCode=-1
     private val keyMap=LinuxKeyMap.load()
@@ -91,15 +166,17 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 pendingNativeSamples.addAndGet(-size)
                 onCaptureLost(captureId,"native_callback_queue_overflow");return
             }
-            if(!main.post {
+            if(!enqueueNativeMain { deliver ->
                 try {
-                    if(captureId==nativeCaptureId) {
+                    if(deliver && captureId==nativeCaptureId) {
                         receivedMotionBatches++;receivedBatchedSamples+=size
                         receiveMotionBatch(batch,deviceIds,devicePaths,wheel,buttonState)
                     }
-                } finally { pendingNativeSamples.addAndGet(-size);motionDispatch.complete(nativeCameraRoute()) }
+                } finally {
+                    pendingNativeSamples.addAndGet(-size)
+                    motionDispatch.complete(if(deliver) nativeCameraRoute() else null)
+                }
             }) {
-                pendingNativeSamples.addAndGet(-size);motionDispatch.complete(null)
                 onCaptureLost(captureId,"main_thread_unavailable")
             }
         }
@@ -108,9 +185,36 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             keyDown:Boolean,keyRepeat:Boolean) {
             if(captureId!=nativeCaptureId && !startingNativeCapture) return
             if(InputLatencyProbe.enabled) InputLatencyProbe.recordStage("native_capture_binder_receipt",eventTimeNanos)
+            if(!startingNativeCapture && captureId==nativeCaptureId && eventTimeNanos>=0L &&
+                buttonState and 31.inv()==0 && wheel==0f && horizontalWheel==0f) {
+                val gameplay=when {
+                    kind==1 && keyScanCode>=0 && relX==0f && relY==0f ->
+                        motionDispatch.dispatchKey(captureId,deviceId,keyScanCode,keyMap.keyCode(keyScanCode,deviceId),
+                            keyDown,keyRepeat) { route,code,down -> SessionController.tryNativeGameplayKey(route,code,down) }
+                    kind==0 && buttonState!=physicalButtons && keyScanCode<0 && !keyDown && !keyRepeat && relX.isFinite() && relY.isFinite() ->
+                        motionDispatch.dispatchButtons(captureId,buttonState) { route,changed ->
+                            SessionController.tryNativeGameplayMouse(route,eventTimeNanos,relX,relY,buttonState,changed)
+                        }
+                    else -> NativeMotionDispatchGate.Dispatch.DEFERRED
+                }
+                if(gameplay!=NativeMotionDispatchGate.Dispatch.DEFERRED) {
+                    if(gameplay==NativeMotionDispatchGate.Dispatch.DIRECT) {
+                        if(kind==1) directGameplayKeyFrames++ else {
+                            directGameplayMouseFrames++;recordNativeCameraMotion(1,deviceId)
+                        }
+                        if(InputLatencyProbe.enabled) InputLatencyProbe.recordStage("native_gameplay_direct_dispatch",eventTimeNanos)
+                    } else if(gameplay==NativeMotionDispatchGate.Dispatch.STALE) staleGameplayFrames++
+                    else overflowGameplayFrames++
+                    if(gameplay==NativeMotionDispatchGate.Dispatch.OVERFLOW) {
+                        SessionController.nativeGameplayOverflow()
+                    }
+                    if((kind==1 && !keyDown) || (kind==0 && buttonState==0)) notifyNativeGameplayRelease()
+                    return
+                }
+            }
             // Sparse/1000 Hz input reaches JNI through the scalar callback. It uses the
             // same ordered camera lane as a batch, without adding JNI/Binder arrays or
-            // waiting for UI. Keys, wheels and button edges retain the main barrier.
+            // waiting for UI. Controls without ordinary gameplay ownership retain the main barrier.
             if(NativeMotionDispatchGate.isMotionOnlyFrame(kind,eventTimeNanos,relX,relY,wheel,horizontalWheel,
                     buttonState,keyScanCode,keyDown,keyRepeat)) {
                 val dispatch=dispatchNativeCameraMotion(captureId,buttonState,deviceId,1,eventTimeNanos) {
@@ -121,12 +225,12 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             if(!motionDispatch.defer()) {
                 onCaptureLost(captureId,"native_callback_queue_overflow");return
             }
-            if(!main.post {
+            if(!enqueueNativeMain { deliver ->
                 try {
-                    if(captureId==nativeCaptureId) receivePhysical(kind,eventTimeNanos,deviceId,devicePath,
+                    if(deliver && captureId==nativeCaptureId) receivePhysical(kind,eventTimeNanos,deviceId,devicePath,
                         relX,relY,wheel,buttonState,keyScanCode,keyDown,keyRepeat)
-                } finally { motionDispatch.complete(nativeCameraRoute()) }
-            }) { motionDispatch.complete(null);onCaptureLost(captureId,"main_thread_unavailable") }
+                } finally { motionDispatch.complete(if(deliver) nativeCameraRoute() else null) }
+            }) { onCaptureLost(captureId,"main_thread_unavailable") }
         }
         override fun onCaptureLost(captureId:Long,reason:String) {
             if(startingNativeCapture) {
@@ -140,13 +244,13 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             nativeCaptureId=0L
             motionDispatch.publish(null)
             captureFailure=reason
+            cursorKeyboardMode.captureUnavailable()
             main.post {
                 if(attempt!=captureAttemptEpoch || nativeCaptureId!=0L) return@post
                 SessionController.pause("Captura nativa detenida: ${CaptureFailureMessages.describe(reason)}");forceMouseOff("native_capture_lost")
             }
         }
     }
-    private val mouseButtons = MouseButtonGate()
     private val consumedKeys = HashSet<Long>()
     private val nativeKeys=HashSet<Long>()
     private val profileSwitches=ProfileSwitchGate()
@@ -324,7 +428,6 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         val targetPackage:String="",val selected:ApplicationWindowCandidate?=null,
         val rootPackage:String?=null,val foregroundPackage:String?=null,
         val targetBounds:PointerBounds?=null,val blockedBounds:List<PointerBounds> = emptyList(),
-        val displayBounds:PointerBounds?=null,
         val windows:List<WindowMetadata> = emptyList(),val blockedWindows:List<WindowMetadata> = emptyList(),
         val capturedUptime:Long=0L,
         val brokerFocusAgeMs:Long=Long.MAX_VALUE,
@@ -352,10 +455,10 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     private var cursorSystemStartY=0f
     private var cursorOpenNotifications=false
     private var captureEpoch=-1L
-    @Volatile private var physicalButtons=0
+    private val physicalButtons:Int get()=motionDispatch.physicalButtons
     val physicalMouseButtons:Int get()=physicalButtons
-    @Volatile private var physicalButtonsKnown=false
-    private fun keysReleased()=consumedKeys.isEmpty() && nativeKeys.isEmpty() && profileSwitches.isEmpty
+    private val physicalButtonsKnown:Boolean get()=motionDispatch.physicalButtonsKnown
+    private fun keysReleased()=consumedKeys.isEmpty() && nativeKeys.isEmpty() && profileSwitches.isEmpty && motionDispatch.ownedKeyCount==0
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var appliedMouseCapture = false
     val mouseCaptured:Boolean get()=appliedMouseCapture
@@ -363,7 +466,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     fun inputDispatchIdle():Boolean = nativeCaptureId!=0L && !startingNativeCapture && appliedMouseCapture &&
         physicalButtonsKnown && physicalButtons==0 && motionDispatch.pendingCallbacks==0 && pendingNativeSamples.get()==0
     private var requestedMouseCapture = false
-    private var sourceTailPending = false
+    @Volatile private var sourceTailPending = false
     private var deferredSourceChanges = 0L
     private var tailTimeouts = 0L
     private var controlTraceUntil = 0L
@@ -402,7 +505,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         override fun run() {
             if(instance!==this@NativeSessionHost) return
             if(!cursorPresentationActive && cursorCleanupPending) clearCursorInteraction()
-            val needsContext=GameCoordinator.sessionOpen || SessionController.active || GameCoordinator.editorVisible ||
+            val needsContext=GameCoordinator.sessionOpen || GameCoordinator.needsTargetLifecycle || SessionController.active || GameCoordinator.editorVisible ||
                 SessionController.isTransitioning() || SessionController.needsRecoveryContext || cursorCleanupPending || SystemClock.uptimeMillis()<explicitContextUntil ||
                 dev.uwumouse.app.MainActivity.latest.get()?.hasWindowFocus()==true
             if(needsContext) refreshContext()
@@ -415,15 +518,20 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         }
     }
     fun captureMouse(enabled: Boolean,epoch:Long=-1) {
+        updateKeyboardModeContext()
+        // Finish any queue-only native admission before changing its physical baseline.
+        motionDispatch.publish(null)
         // A new session can reuse still-applied sources while a previous key UP is deferred.
         // Reset ownership even in that case; held buttons never seed the new engine.
         if (enabled) {
+            if(captureEpoch!=epoch) clearCaptureReleaseWait()
             if(captureEpoch!=epoch) clearCursorInteraction()
-            if(appliedMouseCapture && captureEpoch==epoch && physicalButtonsKnown) mouseButtons.rebase(physicalButtons)
-            else mouseButtons.reset()
+            if(appliedMouseCapture && physicalButtonsKnown) motionDispatch.rebaseButtons(physicalButtons)
+            else motionDispatch.resetButtonBaseline()
             captureEpoch=epoch
         }
         requestedMouseCapture = enabled
+        if(!enabled) clearCaptureReleaseWait()
         updateCursorPresentation()
         if (!enabled) {
             val targetId=SessionController.targetDisplayId
@@ -439,7 +547,10 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     }
     private fun scheduleSourceChange() {
         main.removeCallbacks(applySources)
+        if(!captureAcquisitionAllowed()) return
         if (effectiveMouseCapture() == appliedMouseCapture && (nativeCaptureId!=0L)==wantsKeyboardCapture() && desiredMouseRateHz()==appliedMouseRateHz) {
+            if(!GameCoordinator.keyboardCursorTransitionPending && (SessionController.cursorMode || wantsMenuPointer()))
+                cursorKeyboardMode.finishUnchangedCapture()
             main.removeCallbacks(sourceTailTimeout); sourceTailPending = false
             return
         }
@@ -463,6 +574,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         main.post(applySources)
     }
     private fun applyRequestedSources() {
+        if(!captureAcquisitionAllowed()) return
         val backend=BackendRegistry.injector
         if(backend!=null && backend.asBinder()!==rateCapabilityBinder) {
             nativeRateSupported=runCatching { backend.status().getBoolean("nativeCaptureRateSupported",false) }.getOrDefault(false)
@@ -475,6 +587,8 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 if(runCatching { backend?.setCaptureMouseRate(nativeCaptureId,rate)==true }.getOrDefault(false)) appliedMouseRateHz=rate
                 else { captureFailure="native_rate_configuration_failed";SessionController.pause(nativeCaptureError);forceMouseOff("native_rate_failed") }
             }
+            if(!GameCoordinator.keyboardCursorTransitionPending && (SessionController.cursorMode || wantsMenuPointer()))
+                cursorKeyboardMode.finishUnchangedCapture()
             return
         }
         // A physical DOWN can arrive after the source change was posted. Keep
@@ -485,8 +599,9 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         }
         captureAttemptEpoch++
         motionDispatch.publish(null)
-        mouseButtons.reset()
+        motionDispatch.resetButtonBaseline()
         val previous=nativeCaptureId
+        if(previous!=0L) cursorKeyboardMode.beginCaptureReplacement()
         nativeCaptureId=0L
         if(previous!=0L) runCatching { BackendRegistry.injector?.stopCapture(previous) }
         if(wantsKeyboardCapture()) {
@@ -506,19 +621,33 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 check(nativeCaptureId>0)
                 val startupLoss=startupCaptureLosses[nativeCaptureId]
                 check(startupLoss==null) { startupLoss ?: "Captura perdida durante el inicio" }
-                captureFailure=""
+                captureFailure="";clearCaptureReleaseWait()
             } catch(failure:Exception) {
-                captureFailure=failure.message ?: "No se pudo tomar el dispositivo de entrada"
-                requestedMouseCapture=false
-                SessionController.pause(nativeCaptureError)
+                cursorKeyboardMode.captureUnavailable()
+                if(mouseRequested && failure.message==CaptureReleaseWait.HELD_INPUT) {
+                    // EVIOCGKEY verified that Android still owns a held physical input.
+                    // Leave all devices with Android and retry acquisition only, without
+                    // restarting the neutral engine or replaying the eventual release.
+                    captureReleaseWait.held(SystemClock.uptimeMillis());captureReleaseBackend=backend?.asBinder();captureFailure=""
+                } else if(optionalKeyboardCapture.acceptCapabilityFailure(mouseRequested,failure.message)) {
+                    // A combined receiver cannot be grabbed for shortcuts alone while Android
+                    // owns its mouse. Keep the bubble/system cursor usable and try both roles
+                    // only when a real mapping/menu requests them. No heartbeat retry loop.
+                    captureFailure=""
+                } else {
+                    clearCaptureReleaseWait()
+                    captureFailure=failure.message ?: "No se pudo tomar el dispositivo de entrada"
+                    requestedMouseCapture=false
+                    SessionController.pause(nativeCaptureError)
+                }
             } finally { startingNativeCapture=false;startupCaptureLosses.clear() }
         }
         appliedMouseCapture = mouseRequested && nativeCaptureId!=0L
         appliedMouseRateHz=if(appliedMouseCapture) rate else 0
         if(!appliedMouseCapture) SessionController.nativeMouseReleased()
         // The reader rejects held inputs before and after taking exclusive ownership.
-        physicalButtonsKnown=nativeCaptureId!=0L
-        if(physicalButtonsKnown) { physicalButtons=0;mouseButtons.rebase(0);menuAwaitingRelease=false }
+        motionDispatch.resetButtons(nativeCaptureId!=0L)
+        if(physicalButtonsKnown) { motionDispatch.clearKeyOwners();menuAwaitingRelease=false }
         updateCursorPresentation()
         GameCoordinator.refreshControls()
         if(!appliedMouseCapture) main.postDelayed({
@@ -528,8 +657,32 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             Log.i("UwUMouseKeys", "control_source_update mouse=$appliedMouseCapture pending=${consumedKeys.size} deferred=$deferredSourceChanges timeouts=$tailTimeouts")
         }
     }
-    private fun wantsKeyboardCapture() = SessionController.mode!=SessionMode.STOPPED && !DisplayResolutionController.changing && !GameCoordinator.resolutionPanelVisible && !GameCoordinator.menuTextInputActive && SessionController.targetConfirmed && !SessionController.needsRecoveryContext && !GameCoordinator.editorVisible &&
-        (SessionController.active || GameCoordinator.sessionOpen)
+    /** Existing observations retry this cold path at most once a second for thirty seconds. */
+    private fun captureAcquisitionAllowed():Boolean {
+        if(!captureReleaseWait.pending) return true
+        if(!effectiveMouseCapture() || appliedMouseCapture) { clearCaptureReleaseWait();return true }
+        val binder=BackendRegistry.injector?.asBinder()
+        if(binder==null || binder!==captureReleaseBackend || !binder.isBinderAlive) {
+            clearCaptureReleaseWait();requestedMouseCapture=false
+            GameCoordinator.cancelCaptureReturn("backend_changed")
+            SessionController.pause("Cambió el backend durante la captura")
+            return false
+        }
+        val now=SystemClock.uptimeMillis()
+        if(captureReleaseWait.expired(now)) {
+            clearCaptureReleaseWait()
+            captureFailure=CaptureReleaseWait.HELD_INPUT
+            requestedMouseCapture=false
+            GameCoordinator.cancelCaptureReturn("physical_release_timeout")
+            SessionController.pause(nativeCaptureError)
+            return false
+        }
+        return captureReleaseWait.mayAttempt(now)
+    }
+    private fun clearCaptureReleaseWait() { captureReleaseWait.clear();captureReleaseBackend=null }
+    private fun wantsKeyboardCapture() = optionalKeyboardCapture.wantsCapture(
+        SessionController.mode!=SessionMode.STOPPED && !DisplayResolutionController.changing && !GameCoordinator.resolutionPanelVisible && !GameCoordinator.menuTextInputActive && SessionController.targetConfirmed && !SessionController.needsRecoveryContext && !GameCoordinator.editorVisible &&
+            (SessionController.active || GameCoordinator.sessionOpen),effectiveMouseCapture())
     private fun wantsMenuPointer() = SessionController.mode!=SessionMode.STOPPED && !GameCoordinator.resolutionPanelVisible && !GameCoordinator.menuTextInputActive && GameCoordinator.menuPointerAvailable && SessionController.targetConfirmed &&
         !SessionController.active && !SessionController.isTransitioning() && !SessionController.needsRecoveryContext &&
         !SessionController.releaseUnverified && SessionController.contacts==0
@@ -543,12 +696,38 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         if(captureFailure.isEmpty()) scheduleSourceChange()
     }
 
+    /** Main owns buttons/keys/UI; only amortize Handler scheduling for its ordered callbacks. */
+    private fun enqueueNativeMain(callback:(Boolean)->Unit):Boolean = when(nativeMainCallbacks.offer(callback)) {
+        NativeCallbackQueue.Offer.QUEUED -> true
+        NativeCallbackQueue.Offer.SCHEDULE -> if(main.post(drainNativeMain)) true else {
+            abandonNativeMainCallbacks();false
+        }
+        NativeCallbackQueue.Offer.FULL -> { callback(false);false }
+    }
+
+    private fun abandonNativeMainCallbacks() {
+        // Cancellation only balances counters/gate reservations; no UI or input is delivered.
+        for(callback in nativeMainCallbacks.abandon()) callback(false)
+    }
+
+    private fun notifyNativeGameplayRelease() {
+        // The ordinary source-change check normally has nothing to do. Wake main only
+        // when a control-plane change was actually waiting for the physical tail.
+        if(!sourceTailPending || !nativeReleaseCheckPending.compareAndSet(false,true)) return
+        if(!main.post {
+            nativeReleaseCheckPending.set(false)
+            if(sourceTailPending) scheduleSourceChange()
+        }) nativeReleaseCheckPending.set(false)
+    }
+
     /** Main-only immutable hint. Current generation/focus/mode are checked again at ingress. */
     private fun nativeCameraRoute():NativeMotionDispatchGate.Route? {
         val captureId=nativeCaptureId
-        if(DisplayResolutionController.changing || GameCoordinator.resolutionPanelVisible || GameCoordinator.menuTextInputActive || captureId==0L || startingNativeCapture || !appliedMouseCapture || !physicalButtonsKnown || sourceTailPending ||
+        if(DisplayResolutionController.changing || GameCoordinator.editorVisible || GameCoordinator.bubbleMenuVisible ||
+            GameCoordinator.resolutionPanelVisible || GameCoordinator.menuTextInputActive ||
+            captureId==0L || startingNativeCapture || !appliedMouseCapture || !physicalButtonsKnown || sourceTailPending ||
             menuAwaitingRelease || wantsMenuPointer()) return null
-        val route=SessionController.nativeCameraRoute(captureId,physicalButtons) ?: return null
+        val route=SessionController.nativeCameraRoute(captureId,physicalButtons,GameCoordinator.profileSwitchBindings().keys) ?: return null
         return route.takeIf { captureEpoch==it.generation }
     }
 
@@ -592,7 +771,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             recordNativeCameraMotion(batch.size,deviceIds.last())
             mainCameraBatches++
             if(InputLatencyProbe.enabled) InputLatencyProbe.recordStage("native_camera_main_dispatch",batch.timesNanos.last())
-            physicalButtons=buttons;physicalButtonsKnown=true
+            motionDispatch.observeButtons(buttons)
             SessionController.mouseBatch(batch)
             if(wheel!=0f) SessionController.wheel(wheel)
         } else if(batch.size>1 && buttons==0 && !menuAwaitingRelease && !cursorGameDown && !cursorUiOwned &&
@@ -616,6 +795,15 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                                 wheel:Float,buttons:Int,scanCode:Int,down:Boolean,repeat:Boolean) {
         if(!SessionController.targetConfirmed) { forceMouseOff("native_context_lost");return }
         if(kind==1) {
+            val owner=motionDispatch.ownedKey(deviceId,scanCode,release=!down)
+            if(owner!=null) {
+                if(!down) {
+                    val admission=SessionController.tryNativeGameplayKey(owner.route,owner.code,false)
+                    if(admission==NativeMotionDispatchGate.Admission.OVERFLOW) SessionController.nativeGameplayOverflow()
+                    scheduleSourceChange()
+                }
+                return
+            }
             val code=keyMap.keyCode(scanCode,deviceId)
             if(code==KeyEvent.KEYCODE_UNKNOWN) {
                 // Optional vendor/media keys must not stop mapped movement. Do not
@@ -659,16 +847,16 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         val token=if(InputLatencyProbe.enabled) InputLatencyProbe.recordReceipt(if(menuPointer) "native_menu_motion" else "native_motion",timeNanos,System.nanoTime(),
             InputDevice.SOURCE_MOUSE,MotionEvent.ACTION_HOVER_MOVE,deviceId,code=buttons,active=SessionController.active,targetConfirmed=true,
             cursorMode=SessionController.cursorMode || menuPointer) else 0L
-        val released=if(physicalButtonsKnown) physicalButtons and buttons.inv() else 0
-        val physicalChanged=if(physicalButtonsKnown) physicalButtons xor buttons else 0
-        physicalButtons=buttons;physicalButtonsKnown=true
+        val observation=motionDispatch.observeButtons(buttons)
+        val released=observation.released
+        val physicalChanged=observation.changed
         if(sourceTailPending && buttons==0 && keysReleased()) scheduleSourceChange()
         if(menuPointer) {
             handleMenuPointer(timeNanos,dx,dy,wheel,buttons)
             return
         }
         if(menuAwaitingRelease) {
-            mouseButtons.rebase(buttons)
+            motionDispatch.rebaseButtons(buttons)
             if(buttons==0) menuAwaitingRelease=false
             return
         }
@@ -691,7 +879,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             return
         }
         SessionController.mouse(dx,dy,timeNanos)
-        val changed=mouseButtons.transitions(buttons)
+        val changed=motionDispatch.buttonTransitions(buttons)
         for(button in buttonMasks) if(changed and button!=0 && releasedMapped and button==0 &&
             suspendHandled and button==0 && SessionController.consumesButton(button))
             SessionController.button(button,buttons and button!=0)
@@ -711,7 +899,10 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         EditorWindowBounds(requireNotNull(it.packageName),displayId,bounds,Rect(bounds),it.focused,frame.layer)
     }
     private fun forceMouseOff(reason: String) {
+        cursorKeyboardMode.observe(false,endCycle=true,captureReady=false)
+        clearCaptureReleaseWait()
         motionDispatch.publish(null)
+        motionDispatch.clearKeyOwners()
         captureAttemptEpoch++
         requestedMouseCapture = false
         main.removeCallbacks(applySources); main.removeCallbacks(sourceTailTimeout); sourceTailPending = false
@@ -731,7 +922,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             consumedKeys.clear()
             profileSwitches.clear()
             appliedMouseCapture=false
-            physicalButtonsKnown=false
+            motionDispatch.resetButtons()
             if (pending > 0) Log.w("UwUMouseKeys", "control_tail_unverified reason=$reason pending=$pending timeouts=$tailTimeouts")
         }
     }
@@ -867,11 +1058,21 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             },
             "serviceMotionSources" to if(appliedMouseCapture) InputDevice.SOURCE_MOUSE or InputDevice.SOURCE_MOUSE_RELATIVE else 0,
             "captureProvider" to "native-evdev", "captureId" to nativeCaptureId,"captureError" to nativeCaptureError,
+            "captureWaitingForPhysicalRelease" to captureReleaseWait.pending,
+            "optionalKeyboardCaptureUnavailable" to optionalKeyboardCapture.unavailable,
+            "cursorKeyboardMode" to cursorKeyboardMode.snapshot(),
             "captureErrorCode" to captureFailure,
             "motionTransport" to mapOf("nativeRateSupported" to nativeRateSupported,"appliedMouseRateHz" to appliedMouseRateHz,
                 "batches" to receivedMotionBatches,"samples" to receivedBatchedSamples,"pendingCallbacks" to motionDispatch.pendingCallbacks,
                 "cameraDirectBatches" to directCameraBatches,"cameraMainBatches" to mainCameraBatches,
                 "cameraStaleBatches" to staleCameraBatches,
+                "gameplayDirectMouseFrames" to directGameplayMouseFrames,"gameplayDirectKeyFrames" to directGameplayKeyFrames,
+                "gameplayStaleFrames" to staleGameplayFrames,"gameplayOverflowFrames" to overflowGameplayFrames,
+                "gameplayOwnedKeys" to motionDispatch.ownedKeyCount,
+                "mainCallbackQueueDepth" to nativeMainCallbacks.metrics().depth,
+                "mainCallbackQueueMaxDepth" to nativeMainCallbacks.metrics().maxDepth,
+                "mainDrains" to nativeMainDrains,"mainDrainedCallbacks" to nativeMainDrainedCallbacks,
+                "mainMaxDrainMs" to nativeMainMaxDrainNanos/1e6,
                 "pendingSamples" to pendingNativeSamples.get()),
             "unknownKeys" to mapOf("ignored" to ignoredUnknownKeys,"lastScanCode" to lastUnknownScanCode),
             "keyLayouts" to keyMap.diagnostics(),
@@ -890,9 +1091,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 "ignoredCount" to ignoredDeviceChanges,"materialCount" to materialDeviceChanges,
                 "addedCount" to addedDeviceCount,"removedCount" to removedDeviceCount,
                 "lastChange" to lastDeviceChange,"lastRemoval" to lastDeviceRemoval),
-            "selectedBounds" to snapshot.selected?.frame?.let(::bounds),
-            "displayBounds" to snapshot.displayBounds?.let { mapOf("left" to it.left,"top" to it.top,"right" to it.right,"bottom" to it.bottom) },
-            "targetWindowPresent" to (snapshot.selected!=null),
+            "selectedBounds" to snapshot.selected?.frame?.let(::bounds),"targetWindowPresent" to (snapshot.selected!=null),
             "foregroundPackage" to snapshot.foregroundPackage,"rootPackage" to snapshot.rootPackage,
             "windowCount" to snapshot.windows.size,"capturedUptime" to snapshot.capturedUptime,
             "blockedBounds" to snapshot.blockedWindows.map { bounds(it.frame) },
@@ -942,12 +1141,6 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         },target,previous,displayId)
         val targetFrame=targetWindow?.frame
         val targetBounds=targetFrame?.let { PointerBounds(it.left.toFloat(),it.top.toFloat(),it.right.toFloat(),it.bottom.toFloat()) }
-        val cursorMode=SessionController.cursorMode
-        // Window frames can be inset by Android decor/cutouts even while the game owns
-        // the complete display. Keep the real display viewport separate from targetBounds.
-        val displayBounds=runCatching { TargetDisplayGeometry.read(this,displayId) }.getOrNull()?.let {
-            PointerBounds(0f,0f,it.width.toFloat(),it.height.toFloat())
-        }
         val candidates=contextWindows.map { ContextWindowCandidate(it.type,it.packageName,it.frame) }
         val blockedWindows=if(targetFrame==null) emptyList() else contextWindows.filterIndexed { index,_ ->
             SessionPolicy.potentiallyBlockingWindow(targetFrame,candidates[index],target,packageName)
@@ -970,21 +1163,11 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         contextSystemWindowCount=systemWindows.size
         contextCoveringSystemPackage=coveringPackage
         contextCheckedUptime=capturedUptime
-        // Strict-mode admission still treats a covering external window as a barrier.
-        // Active free-cursor sessions use the separate, narrower policy below.
+        // This cached property also gates awaitTarget/armProfile. Focus alone must not arm a
+        // session while an external window, even of unknown type, covers the application.
         val displayReady=getSystemService(DisplayManager::class.java).getDisplay(displayId)?.state==android.view.Display.STATE_ON
         val locked=getSystemService(KeyguardManager::class.java).isKeyguardLocked
-        // Free cursor mode is authorized by the game's task identity, not its foreground
-        // window. Android may omit the game's WindowInfo while SystemUI (notification shade,
-        // quick settings, permission sheet) is on top. A fresh task query proves that the
-        // selected game is still running; display state/lock checks remain mandatory.
-        // Aim/camera keeps the stricter visible-window + foreground + covering-window policy.
-        val taskQueryValid=focused?.getBoolean("targetTaskQueryValid")==true
-        val taskPackageMatches=focused?.getString("targetTaskPackage")==target
-        val taskPresent=focused?.getBoolean("targetTaskPresent")==true
-        val confirmed=if(cursorMode)
-            SessionPolicy.authorizedCursorContext(taskQueryValid,taskPackageMatches,taskPresent,displayReady,locked)
-        else displayReady && !locked && SessionPolicy.authorizedContext(target,foreground,ownEditor,targetWindow!=null,blocked)
+        val confirmed=displayReady && !locked && SessionPolicy.authorizedContext(target,foreground,ownEditor,targetWindow!=null,blocked)
         val brokerFocusAgeMs=maxOf(SystemClock.uptimeMillis()-focusQueryStarted,
             SystemClock.uptimeMillis()-(nativeContext?.getLong("capturedUptimeMs",0L) ?: 0L))
         val presentation=editingPresentation
@@ -1047,28 +1230,24 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             resolutionSettingsAnchor=ResolutionSettingsPresentationAnchor(target,targetFrame)
         // Publish before targetChanged: it can synchronously refresh presentation.
         // Neither this flag nor its historical anchor participates in confirmed/bounds.
-        // When the game task is alive but Android temporarily hides its application window,
-        // free cursor input still uses the complete physical display as its coordinate viewport.
-        // Aim retains the actual selected game-window bounds and all strict admission checks.
-        val inputTargetBounds=targetBounds ?: if(cursorMode) displayBounds else null
-        val nextWindowContext=CachedWindowContext(displayId,focusedDisplay,trustedFocus,target,targetWindow,currentRoot,foreground,inputTargetBounds,blockedBounds,
-            displayBounds,contextWindows,blockedWindows,capturedUptime,brokerFocusAgeMs,editorPresentationAllowed,editingPresentation,taskPresence)
+        val nextWindowContext=CachedWindowContext(displayId,focusedDisplay,trustedFocus,target,targetWindow,currentRoot,foreground,targetBounds,blockedBounds,
+            contextWindows,blockedWindows,capturedUptime,brokerFocusAgeMs,editorPresentationAllowed,editingPresentation,taskPresence)
         resolutionSettingsPresentationAllowed=resolutionSettingsPresentationFor(nextWindowContext,GameCoordinator.resolutionPanelVisible,capturedUptime)
         windowContext=nextWindowContext
-        // Do not report the game as the actual foreground app merely because cursor mode
-        // deliberately tolerates an Android overlay. Runtime admission and foreground identity
-        // are separate facts; callers that require the app to be foreground must still see that.
-        currentApplicationPackage=if(confirmed && foreground==target) target
-            else if(blocked || foreground==target) null else foreground
-        if(blocked && !cursorMode && (SessionController.active || SessionController.armed))
-            SessionController.pause(contextBlockReason)
+        currentApplicationPackage=if(confirmed) target else if(blocked || foreground==target) null else foreground
+        val coordinatorBounds=targetFrame?.let { Rect(it.left,it.top,it.right,it.bottom) }
+        GameCoordinator.beforeContextChange(confirmed,coordinatorBounds,displayReady,locked)
+        if(blocked && (SessionController.active || SessionController.armed)) SessionController.pause(contextBlockReason)
         SessionController.targetChanged(confirmed)
         if(!confirmed) forceMouseOff(if(blocked) "system_window_cover" else "focus_lost")
-        GameCoordinator.observeTargetLifecycle(taskPresence,capturedUptime,displayReady,locked)
-        GameCoordinator.contextChanged(confirmed,targetFrame?.let { Rect(it.left,it.top,it.right,it.bottom) },editorPresentationAllowed,
+        // Use consumption time after the context and task RPCs and target-state callbacks.
+        // A query-start timestamp must never make a valid later task snapshot look future-dated.
+        GameCoordinator.observeTargetLifecycle(taskPresence,SystemClock.uptimeMillis())
+        GameCoordinator.contextChanged(confirmed,coordinatorBounds,editorPresentationAllowed,
             resolutionSettingsPresentationAllowed)
     }
     fun onKeyEvent(event: KeyEvent, fromNative:Boolean=false): Boolean {
+        updateKeyboardModeContext()
         val latencyReceivedNanos = if (InputLatencyProbe.enabled) System.nanoTime() else 0L
         if (latencyReceivedNanos != 0L) InputLatencyProbe.recordReceipt(
             if(fromNative) "native_key" else "key", event.eventTime * 1_000_000L, latencyReceivedNanos,
@@ -1104,6 +1283,9 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             }
             return false
         }
+        // Until acquisition confirms an empty EVIOCGKEY baseline, Android owns every
+        // new physical edge. It must not become a mapping action through another route.
+        if(captureReleaseWait.pending) return false
         val physical=fromNative || event.device?.let { it.isExternal && !it.isVirtual }==true
         if(physical && event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) {
             if(GameCoordinator.captureBubbleKey(event.keyCode)) {
@@ -1120,13 +1302,24 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                     consumedKeys.add(identity);GameCoordinator.resumeFromCameraKey();return true
                 }
             }
+            if(physical && cursorKeyboardMode.blocksNewOrdinaryKeys()) {
+                if(event.action==KeyEvent.ACTION_DOWN) consumedKeys.add(identity)
+                return true
+            }
             if(GameCoordinator.sessionOpen && SessionController.targetConfirmed && !GameCoordinator.editorVisible &&
                 physical && event.action==KeyEvent.ACTION_DOWN) nativeKeys.add(identity)
             traceControl(event, handled = false, owned = false);return false
         }
         if (!SessionController.targetConfirmed) { SessionController.pause("Destino no confirmado"); forceMouseOff("focus_lost"); return false }
         if(!physical) return false
-        val bound = SessionController.consumesKey(event.keyCode)
+        val bound = !GameCoordinator.editorVisible && !GameCoordinator.bubbleMenuVisible &&
+            SessionController.consumesKey(event.keyCode,textMode=keyboardModeEnabled)
+        if(!bound && cursorKeyboardMode.blocksNewOrdinaryKeys()) {
+            // Existing forwarded DOWN owners were handled above, so their UP still
+            // reaches Android even if text mode was disabled while a key was held.
+            if(event.action==KeyEvent.ACTION_DOWN) consumedKeys.add(identity)
+            return true
+        }
         if (bound && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             consumedKeys.add(identity)
             traceControl(event, handled = true, owned = true)
@@ -1137,14 +1330,14 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     }
     private class CursorGeometryUnavailable(message:String,cause:RuntimeException?=null):IllegalStateException(message,cause)
     private fun updateCursorPresentation() {
+        updateKeyboardModeContext()
         motionDispatch.publish(null)
         val menuPointer=wantsMenuPointer()
         if(appliedMouseCapture && (menuPointer || SessionController.cursorMode) && SessionController.targetConfirmed) {
             try {
                 if(cursorPresentationActive && cursorPresentationForMenu!=menuPointer) clearCursorInteraction(hideVisual=false)
                 if(!cursorPresentationActive) {
-                    val target=cursorTarget ?: (if(SessionController.cursorMode) windowContext.displayBounds else null)
-                        ?: throw CursorGeometryUnavailable("No se pudo confirmar la geometría del cursor; vuelve a pulsar Jugar")
+                    val target=cursorTarget ?: throw CursorGeometryUnavailable("No se pudo confirmar la ventana del cursor; vuelve a pulsar Jugar")
                     // A menu can capture the mouse before the first profile has ever armed.
                     // Its viewport belongs to this display's window context, not an engine
                     // session's zero or stale calibration dimensions. Query on admission only.
@@ -1157,8 +1350,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                         throw CursorGeometryUnavailable("No se pudo consultar el tamaño de la pantalla del cursor; vuelve a pulsar Jugar",failure)
                     }
                     val oldX=cursorX;val oldY=cursorY
-                    val fullDisplay=PointerBounds(0f,0f,viewport.width().toFloat(),viewport.height().toFloat())
-                    val area=if(menuPointer || SessionController.cursorMode) fullDisplay
+                    val area=if(menuPointer) PointerBounds(0f,0f,viewport.width().toFloat(),viewport.height().toFloat())
                         else SessionController.cursorEntryBounds(target)
                     if(!cursorPosition.begin(area,viewport.width(),viewport.height()))
                         throw CursorGeometryUnavailable("El tamaño de la pantalla del cursor no es válido; vuelve a pulsar Jugar")
@@ -1238,7 +1430,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         if(!cursorPresentationActive || !cursorPresentationForMenu) return
         cursorPosition.moveInput(dx,dy,cursorSensitivity);cursorX=cursorPosition.x;cursorY=cursorPosition.y;cursorSamples++
         if(!cursorOverlay.moveTo(cursorX,cursorY)) return
-        val changed=mouseButtons.transitions(buttons)
+        val changed=motionDispatch.buttonTransitions(buttons)
         if(buttons!=0) { menuHoverPending=false;GameCoordinator.clearMenuPointerHover() }
         if(cursorBlocked.any { it.contains(cursorX,cursorY) }) {
             menuHoverPending=false;GameCoordinator.clearMenuPointerHover()
@@ -1273,7 +1465,10 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
         if(wantsMenuPointer() && wheel!=0f) GameCoordinator.menuPointerScroll(cursorX,cursorY,wheel)
     }
     /** Main-thread presentation barrier for a mapped cursor toggle's one-shot touch. */
-    fun hideCursorForTransition() { clearCursorInteraction() }
+    fun hideCursorForTransition() {
+        cursorKeyboardMode.observe(false,endCycle=true,captureReady=keyboardCaptureReady())
+        clearCursorInteraction()
+    }
     private fun handleCursorMotion(event:MotionEvent, latencyReceiptToken:Long) {
         cursorSamples++
         if(!cursorOverlay.moveTo(cursorX,cursorY,latencyReceiptToken)) return
@@ -1281,7 +1476,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             cursorSystemGesture=false;cursorOpenNotifications=false
             SessionController.pause("Gesto del cursor cancelado");return
         }
-        val changed=mouseButtons.transitions(event.buttonState)
+        val changed=motionDispatch.buttonTransitions(event.buttonState)
         val primaryChanged=changed and MotionEvent.BUTTON_PRIMARY != 0
         val down=event.buttonState and MotionEvent.BUTTON_PRIMARY != 0
         for(button in buttonMasks) if(changed and button!=0 && event.buttonState and button!=0 && SessionController.isCursorCommandButton(button)) {
@@ -1295,7 +1490,8 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             if(primaryChanged && !down) {
                 val open=cursorOpenNotifications
                 cursorSystemGesture=false;cursorOpenNotifications=false
-                SessionController.pauseThen("Cursor devuelto al sistema; reanuda manualmente") { safe ->
+                GameCoordinator.rememberSystemHandoff()
+                SessionController.pauseThen("Cursor devuelto al sistema") { safe ->
                 if(safe && open) runCatching { BackendRegistry.injector?.showNotifications() }
                 }
             }
@@ -1319,8 +1515,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
                 cursorUiOwned=true;GameCoordinator.cursorBubbleTouch(MotionEvent.ACTION_DOWN,cursorX,cursorY)
                 return
             }
-            if(!CursorPointPolicy.allows(cursorX,cursorY,cursorTarget,cursorBlocked,windowContext.displayBounds,
-                    ignoreBlocked=SessionController.cursorMode)) {
+            if(!CursorPointPolicy.allows(cursorX,cursorY,cursorTarget,cursorBlocked)) {
                 cursorBlockedClick=true;return
             }
             cursorGameDown=true
@@ -1332,15 +1527,15 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             }
         } else if(primaryChanged && !down && cursorBlockedClick) {
             cursorBlockedClick=false
-            // SessionController.pause("Cursor fuera del juego; entrada devuelta a Android")
+            GameCoordinator.rememberSystemHandoff()
+            SessionController.pause("Cursor fuera del juego; entrada devuelta a Android")
         }
         if(event.actionMasked==MotionEvent.ACTION_CANCEL) SessionController.pause("Gesto del cursor cancelado")
     }
     fun allowsInjection(frame:TouchFrame,virtualCameraAdmitted:Boolean=false):Boolean {
         val snapshot=windowContext
         if(snapshot.displayId!=SessionController.targetDisplayId) return false
-        return CursorPointPolicy.allowsFrame(frame.action,frame.xs,frame.ys,snapshot.targetBounds,snapshot.blockedBounds,
-            frame.ids,virtualCameraAdmitted,snapshot.displayBounds,ignoreBlocked=SessionController.cursorMode)
+        return CursorPointPolicy.allowsFrame(frame.action,frame.xs,frame.ys,snapshot.targetBounds,snapshot.blockedBounds,frame.ids,virtualCameraAdmitted)
     }
     private data class InputDeviceRead(val snapshot:InputDeviceSnapshot?,val error:String?=null)
     /** Cold callback work only. Absolute X/Y ranges may follow DeX viewports; mapping uses relative axes. */
@@ -1369,12 +1564,14 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             })
     }
     private fun forgetDevicePresses(deviceId:Int) {
+        motionDispatch.removeDeviceKeys(deviceId)
         consumedKeys.removeAll { (it shr 32).toInt()==deviceId }
         nativeKeys.removeAll { (it shr 32).toInt()==deviceId }
         profileSwitches.removeDevice(deviceId)
     }
     override fun onInputDeviceAdded(deviceId: Int) {
         val current=readInputDevice(deviceId).snapshot
+        if(current?.external==true) optionalKeyboardCapture.inventoryChanged()
         if(current!=null) inputInventory[deviceId]=current else inputInventory.remove(deviceId)
         inputInventoryCount=inputInventory.size;addedDeviceCount++
         // Reconnecting a peripheral never arms a session or recreates held actions.
@@ -1393,6 +1590,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
             "before" to inputDeviceDiagnostic(before),"after" to inputDeviceDiagnostic(after))
         Log.i("UwUMouseDevice","changed id=$deviceId reason=${decision.reason} fields=${decision.changedFields.joinToString()} pause=$pausing")
         if(decision.pause) {
+            optionalKeyboardCapture.inventoryChanged()
             forgetDevicePresses(deviceId)
             if(pausing) SessionController.pause("Cambió un periférico; reanuda manualmente")
             forceMouseOff("device_changed")
@@ -1400,6 +1598,7 @@ class NativeSessionHost private constructor(context: Context) : ContextWrapper(c
     }
     override fun onInputDeviceRemoved(deviceId: Int) {
         val previous=inputInventory.remove(deviceId)
+        if(previous?.external==true) optionalKeyboardCapture.inventoryChanged()
         inputInventoryCount=inputInventory.size;removedDeviceCount++
         lastDeviceRemoval=mapOf("uptimeMs" to SystemClock.uptimeMillis(),"deviceId" to deviceId,
             "reason" to "device_removed","previous" to inputDeviceDiagnostic(previous))

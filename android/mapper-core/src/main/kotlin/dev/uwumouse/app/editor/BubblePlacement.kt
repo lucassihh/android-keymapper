@@ -2,9 +2,13 @@ package dev.uwumouse.app.editor
 
 import kotlin.math.roundToInt
 
-/** Screen pixel geometry; at rest at most one edge clips the bubble, leaving a full half visible. */
+/** Screen pixel geometry; the docked bubble rests halfway over one edge. */
 object BubblePlacement {
     data class Position(val x:Int,val y:Int)
+
+    fun sideInPixels(sizeDp: Int, density: Float, width: Int, height: Int): Int =
+        (sizeDp * density).roundToInt().coerceIn(1, minOf(width, height) - 1)
+
     fun position(style:BubbleSettings,width:Int,height:Int,side:Int):Position {
         require(width>side && height>side && side>0)
         val x=(style.x*(width-side)).roundToInt();val y=(style.y*(height-side)).roundToInt()

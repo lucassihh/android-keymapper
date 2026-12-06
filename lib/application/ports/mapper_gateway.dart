@@ -23,6 +23,7 @@ abstract interface class MapperGateway {
   });
   Future<void> activationConnect({String? host, int? port});
   Future<void> activationCancel();
+  Future<void> openActivationWindow();
   Future<void> wirelessDebuggingSettings();
   Future<List<LaunchableApp>> listApps();
   Future<List<LocalProfile>> listProfiles();
@@ -30,6 +31,7 @@ abstract interface class MapperGateway {
   Future<LocalProfile> createProfile(String packageName, String name);
   Future<LocalProfile> selectProfile(String id);
   Future<LocalProfile> renameProfile(String id, String name);
+  Future<LocalProfile> duplicateProfile(String id);
   Future<void> deleteProfile(String id);
   Future<bool> exportProfileFile(String id);
   Future<bool> importProfileFile();

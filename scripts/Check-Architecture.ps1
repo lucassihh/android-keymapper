@@ -83,7 +83,7 @@ $sdkProperty=$AndroidSdk.Replace('\','/').Replace(':','\:')
 $arguments=@('-p',$platformRoot,'--console=plain','-Pandroid.useAndroidX=true',"-Puwu.flutterRoot=$FlutterRoot")
 $aapt2=Join-Path $AndroidSdk "build-tools\$($toolchain.buildTools)\aapt2.exe"
 if(Test-Path -LiteralPath $aapt2) { $arguments+="-Pandroid.aapt2FromMavenOverride=$aapt2" }
-$arguments+=@(':host:compileDebugKotlin')
+$arguments+=@(':mapper-core:test',':capture-api:test',':capture-native:testDebugUnitTest',':window-context:testDebugUnitTest',':injection-runtime:testDebugUnitTest',':activation-transport:testDebugUnitTest',':host:testDebugUnitTest',':inputlab:testDebugUnitTest',':host:compileDebugKotlin')
 $started=[DateTime]::UtcNow
 $exitCode=1
 $gradleExitCode=1
@@ -99,8 +99,8 @@ try {
         $gradleExitCode=$LASTEXITCODE
         $exitCode=$gradleExitCode
         if($exitCode -eq 0) {
-            # JVM org.json can expose overloads absent from Android. Inspect compiled
-            # production references directly against the Android API ABI.
+            # JVM org.json can expose overloads absent from Android. Test compiled
+            # production references; successful JVM unit tests cannot establish this ABI.
             $exitCode=1
             $python=Get-Command python -ErrorAction SilentlyContinue
             if(!$python) { $python=Get-Command python3 -ErrorAction SilentlyContinue }
@@ -115,12 +115,28 @@ try {
     }
     finally { $ErrorActionPreference=$savedPreference }
 } finally {
+    $testRoot=Join-Path $projectRoot 'build\platform'
+    $reports=@()
+    if(Test-Path -LiteralPath $testRoot) {
+        $reports=@(Get-ChildItem -LiteralPath $testRoot -Recurse -File -Filter 'TEST-*.xml' | Where-Object {$_.FullName -match '\\test-results\\'} | ForEach-Object {
+            [xml]$xml=Get-Content -LiteralPath $_.FullName
+            [ordered]@{
+                suite=[string]$xml.testsuite.name; tests=[int]$xml.testsuite.tests
+                failures=[int]$xml.testsuite.failures; errors=[int]$xml.testsuite.errors; skipped=[int]$xml.testsuite.skipped
+                report=$_.FullName.Substring($projectRoot.Length+1).Replace('\','/')
+                reportUpdatedUtc=$_.LastWriteTimeUtc.ToString('o'); updatedDuringInvocation=$_.LastWriteTimeUtc -ge $started
+            }
+        })
+    }
+    $total=0; $failures=0; $errors=0; $skipped=0
+    foreach($report in $reports) { $total+=$report.tests; $failures+=$report.failures; $errors+=$report.errors; $skipped+=$report.skipped }
     [ordered]@{
         success=$exitCode -eq 0; gradleExitCode=$gradleExitCode; startedUtc=$started.ToString('o')
-        gradle=$GradlePath; architectureRules='passed'; androidJsonAbiChecked=$jsonAbiChecked
+        gradle=$GradlePath; testsFromAvailableXml=$total; failures=$failures; errors=$errors; skipped=$skipped
+        reports=$reports; architectureRules='passed'; androidJsonAbiChecked=$jsonAbiChecked
         androidJsonAbiPassed=$jsonAbiPassed; androidJsonAbiReport=$jsonAbiReport
-        scope='Compiles the actual host Kotlin/AIDL/resources and checks module dependency rules and the compiled Android JSON ABI. Automated unit and instrumentation tests are intentionally not run.'
+        scope='Actual platform modules and host Kotlin/AIDL/resources/JVM tests. Does not compile Dart or establish full Flutter/native APK packaging or device behavior. XML reports may be cached; timestamps are included.'
     }|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $resultPath -Encoding UTF8
 }
-if($exitCode -ne 0) { throw "Android platform compilation or JSON ABI verification failed (exit $exitCode). See $logPath and $jsonAbiReport" }
-Write-Host "Platform compilation and static architecture checks passed. Evidence: $resultPath"
+if($exitCode -ne 0) { throw "Platform integration or Android JSON ABI verification failed (exit $exitCode). See $logPath and $jsonAbiReport" }
+Write-Host "Platform checks passed. $total tests reported. Evidence: $resultPath"

@@ -1,4 +1,4 @@
-﻿# Mapper core
+# Mapper core
 
 Pure Kotlin/JVM module containing mapping, touch composition, profile validation
 and serialization, session policies, queue storage, recovery policies and editor
@@ -23,5 +23,5 @@ produce catch-up bursts. Platform adapters own global pause and touch release.
 JSON is a compile-only dependency because Android supplies `org.json`. JVM tests
 use the matching JSON implementation explicitly. Bytecode targets Java 17.
 
-Automated tests are retained under the module's `src/test` directory but are currently disabled in normal builds. Android services, resources and
+Run the module's tests with `:mapper-core:test`. Android services, resources and
 `SessionKeys` (the Android key-code adapter) remain outside the module.

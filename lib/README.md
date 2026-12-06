@@ -1,4 +1,4 @@
-﻿# Interfaz Flutter
+# Interfaz Flutter
 
 Flutter es el plano de control: biblioteca de juegos, perfiles, permisos,
 activación y estado. Los eventos físicos y la inyección de contactos no cruzan
@@ -50,7 +50,7 @@ abre Android en lugar de representar un interruptor local que no cambie el
 estado del sistema. El motor se ofrece para activación cuando falta y la
 captura permanece gestionada por el ciclo de vida nativo.
 
-Las pruebas de widgets y protocolo se conservan en `test/`, con datos comunes en
-`test/support/`, pero no se ejecutan en los builds normales mientras la suíte
-permanecer desactivada. El estado e o procedimento de reativação estão em
-`docs/TESTS_DISABLED.md`.
+Las pruebas de widgets y protocolo están en `test/`; sus datos comunes están en
+`test/support/`. `mapper_gateway_injection_test.dart` comprueba la interfaz sin
+canal Android, el rechazo de una captura ausente y el permiso de superposición
+también en el teléfono.

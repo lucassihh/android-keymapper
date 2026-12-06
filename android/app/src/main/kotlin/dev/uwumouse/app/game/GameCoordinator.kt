@@ -44,7 +44,12 @@ object GameCoordinator {
     private var monitor:PerformanceMonitorBubble?=null
     private var monitorContext:Context?=null
     private var statusVisual:TrustedStatusVisualPort?=null
-    private val monitorSampler=PerformanceMonitorSampler { fps -> monitor?.updateFps(fps) }
+    var monitorFpsSource:String?=null
+        private set
+    private val monitorSampler=PerformanceMonitorSampler { sample ->
+        monitor?.updateFps(sample?.fps)
+        monitorFpsSource=sample?.source?.takeIf { monitorFps!=null }
+    }
     private var presentationDisplayId=-1
     private var geometryInvalidated=false
     private val menuBounds=Rect()
@@ -59,13 +64,27 @@ object GameCoordinator {
     private var startPending=false
     private var pendingCursorStart=false
     private var activeWindow:Rect?=null
+    private var runtimeDisplayProfile:GameProfile?=null
+    private var runtimeProfileSource:GameProfile?=null
     private var settledTarget:TargetSnapshot?=null
+    private val contextReturn=ContextReturnGate()
+    private var contextReturnBackend:android.os.IBinder?=null
+    private var automaticReturnRequest=false
     private val taskClosure=GameTaskClosureGate()
+    private val taskClosureOwner=GameTaskClosureOwner()
     @Volatile var lastTargetPreparation:Map<String,Any?>?=null; private set
     @Volatile var lastPresentationFailure:Map<String,Any?>?=null; private set
     private var profileRows:List<ProfileMenuItem> = emptyList()
     @Volatile private var profileKeys:Map<Int,String> = emptyMap()
     private var profileMenuCursor=false
+    private var keyboardMenuPauseSerial=0L
+    private var keyboardMenuPauseTicket=0L
+    private var keyboardMenuPauseIdentity:SessionController.StatusIdentity?=null
+    private var keyboardMenuManualPauseEpoch=0L
+    /** Preserve only the menu's own release/rearm gap, never an unrelated hidden cursor. */
+    val keyboardCursorTransitionPending:Boolean get()=keyboardMenuManualPauseEpoch==SessionController.manualPauseEpoch &&
+        ((keyboardMenuPauseTicket!=0L && keyboardMenuPauseIdentity==SessionController.statusIdentity()) ||
+            (profileMenuCursor && startPending && pendingCursorStart))
     private var cursorUiTarget=LocalPointerTarget.NONE
     @Volatile var lastEditorClose:Map<String,Any?>?=null; private set
     private fun recordEditorClose(reason:String) {
@@ -76,6 +95,8 @@ object GameCoordinator {
     }
     private fun requireProfileChangeAllowed() {
         check(!waiting && !DisplayResolutionController.changing && !SessionController.isTransitioning() && !SessionController.active && !editorVisible) { "Espera a que termine la transición de sesión antes de cambiar el perfil" }
+        clearContextReturn("profile_changed")
+        runtimeDisplayProfile=null;runtimeProfileSource=null
     }
     val editorVisible:Boolean get()=editor?.visible==true
     val bubbleVisible:Boolean get()=bubble?.visible==true
@@ -90,12 +111,70 @@ object GameCoordinator {
     val cursorSettings:BubbleSettings get()=bubble?.settingsSnapshot ?: BubbleSettings()
     val ownOverlayVisible:Boolean get()=editorVisible || bubbleVisible || controlsVisible || monitor?.visible==true || service?.cursorVisible==true
     val sessionOpen:Boolean get()=toolsRequested
+    internal val needsTargetLifecycle:Boolean get()=taskClosureOwner.identity?.let {
+        it.packageName==SessionController.targetPackage && it.displayId==SessionController.targetDisplayId &&
+            SessionController.mode!=SessionMode.STOPPED
+    }==true
     fun cameraResumeKey():Int? = if(cameraShortcut>0 && toolsRequested && !editorVisible && !menuTextInputActive && SessionController.targetConfirmed &&
         !SessionController.releaseUnverified && SessionController.mode==SessionMode.PAUSED &&
         (startPending || (!waiting && !SessionController.isTransitioning())) && SessionController.contacts==0) cameraShortcut else null
     fun resumeFromCameraKey() {
         if(startPending) { pendingCursorStart=!pendingCursorStart; return }
         currentId?.let { runCatching { startProfile(it) }.onFailure { message(it.message ?: "No se pudo iniciar") } }
+    }
+    private fun clearContextReturn(reason:String) {
+        contextReturn.clear(reason);contextReturnBackend=null
+    }
+    /** Native acquisition can wait for physical release, but never beyond its finite deadline. */
+    fun cancelCaptureReturn(reason:String) { clearContextReturn(reason) }
+    private fun returnIdentity():ContextReturnGate.Identity? = currentId?.takeIf {
+        toolsRequested && it==SessionController.activeProfileId
+    }?.let { ContextReturnGate.Identity(operation,it,SessionController.targetPackage,SessionController.targetDisplayId,
+        SessionController.manualPauseEpoch) }
+    private fun rememberActiveInterruption(requireDeparture:Boolean=false) {
+        if(!SessionController.active || editorVisible || bubbleMenuVisible || resolutionPanelVisible ||
+            menuTextInputActive || DisplayResolutionController.changing) return
+        val identity=returnIdentity() ?: return
+        val backend=dev.uwumouse.app.backend.BackendRegistry.injector?.asBinder() ?: return
+        if(!backend.isBinderAlive) return
+        if(contextReturn.identity!=identity) contextReturnBackend=backend
+        contextReturn.interrupted(identity,requireDeparture,activeWindow?.let {
+            ContextReturnGate.Frame(it.left,it.top,it.right,it.bottom)
+        })
+    }
+    /** A system cursor escape must actually leave/change the game before it can recapture. */
+    fun rememberSystemHandoff() { rememberActiveInterruption(requireDeparture=true) }
+    /** Called before targetChanged can pause and discard the fact that this session was playing. */
+    fun beforeContextChange(authorized:Boolean,currentWindow:Rect?,displayReady:Boolean,locked:Boolean) {
+        if(!displayReady || locked) { clearContextReturn(if(locked) "locked" else "display_unavailable");return }
+        if(contextReturn.identity!=null && dev.uwumouse.app.backend.BackendRegistry.injector?.asBinder()!==contextReturnBackend)
+            clearContextReturn("backend_changed")
+        if(!authorized || currentWindow==null || currentWindow!=activeWindow) rememberActiveInterruption()
+    }
+    private fun tryContextReturn(authorized:Boolean,currentWindow:Rect?) {
+        if(contextReturn.identity==null) return
+        val backend=dev.uwumouse.app.backend.BackendRegistry.injector?.asBinder()
+        if(backend==null || backend!==contextReturnBackend || !backend.isBinderAlive || !toolsRequested) {
+            clearContextReturn("owner_unavailable");return
+        }
+        val frame=currentWindow?.let { ContextReturnGate.Frame(it.left,it.top,it.right,it.bottom) }
+        val admitted=authorized && !editorVisible && !bubbleMenuVisible && !resolutionPanelVisible &&
+            !menuTextInputActive && !DisplayResolutionController.changing
+        val shouldStart=contextReturn.observe(returnIdentity(),frame,admitted,
+            SessionController.contacts==0 && !SessionController.releaseUnverified,
+            waiting || startPending || SessionController.isTransitioning(),SessionController.active,
+            SessionController.mode==SessionMode.PAUSED,SystemClock.uptimeMillis(),
+            service?.nativeMouseCaptureReady==true)
+        if(!shouldStart) return
+        val id=contextReturn.identity?.profileId ?: return
+        automaticReturnRequest=true
+        try {
+            // A fresh configuration/generation starts with a neutral cursor. No prior
+            // key, button, loop, camera contact or queued movement is restored.
+            startProfile(id,cursor=true,requireCurrentContext=true)
+        } catch(failure:Exception) {
+            Log.w("UwUMouse","context_return_failed type=${failure.javaClass.simpleName}")
+        } finally { automaticReturnRequest=false }
     }
     fun cursorHitsBubble(x:Float,y:Float):Boolean {
         if(!toolsRequested || !SessionController.cursorMode || SessionController.contacts!=0 || editorVisible || bubbleMenuVisible) return false
@@ -148,6 +227,7 @@ object GameCoordinator {
     fun bubbleProfiles():List<ProfileMenuItem> = profileRows
     fun captureBubbleKey(code:Int):Boolean = bubble?.captureProfileKey(code)==true
     private fun profileSwitchAllowed()=toolsRequested && !waiting && !editorVisible && !bubbleMenuVisible &&
+        service?.keyboardModeEnabled!=true &&
         SessionController.targetConfirmed && !SessionController.releaseUnverified && !SessionController.isTransitioning() &&
         (SessionController.mode==SessionMode.PAUSED || SessionController.mode==SessionMode.PLAYING)
     fun profileSwitchBindings():Map<Int,String> = if(profileSwitchAllowed()) profileKeys else emptyMap()
@@ -184,6 +264,13 @@ object GameCoordinator {
         check(profileRows.any { it.id==id }) { "El perfil no pertenece a este juego" }
         store().update(previous.copy(switchKey=keyCode))
         refreshProfileLibrary(previous.packageName);refreshControls()
+    }
+    fun duplicateBubbleProfile(id:String) {
+        requireBubbleProfileChange()
+        check(SessionController.contacts==0) { "Espera a que terminen los contactos" }
+        check(profileRows.any { it.id==id }) { "El perfil no pertenece a este juego" }
+        val duplicate=store().duplicate(id)
+        refreshProfileLibrary(duplicate.packageName);refreshControls()
     }
     fun deleteBubbleProfile(id:String) {
         requireBubbleProfileChange()
@@ -238,6 +325,7 @@ object GameCoordinator {
         capture.applyCursorSettings(settings.value)
     }
     fun detach(capture:NativeSessionHost) {
+        if(service===capture) { clearContextReturn("detached");runtimeDisplayProfile=null;runtimeProfileSource=null }
         if(service===capture) { operation++; waiting=false; toolsRequested=false;resolutionToolsDisplayId=-1; settledTarget=null;profileKeys=emptyMap();profileRows=emptyList(); hideMonitor();editor?.close(); bubble?.close();controls?.hide();statusVisual?.close(); editor=null; bubble=null;resolutionSettings=null;controls=null;monitor=null;monitorContext=null;statusVisual=null;presentationDisplayId=-1; service=null }
     }
     fun profiles()=store().list().map { wire(ProfileCodec.toJson(it)) }
@@ -325,6 +413,12 @@ object GameCoordinator {
         currentId=id;refreshProfileLibrary(p.packageName)
         return wire(ProfileCodec.toJson(p))
     }
+    fun duplicate(id:String):Any? {
+        requireProfileChangeAllowed()
+        val copy=store().duplicate(id)
+        refreshProfileLibrary()
+        return wire(ProfileCodec.toJson(copy))
+    }
     fun delete(id:String) {
         requireProfileChangeAllowed()
         store().delete(id)
@@ -358,6 +452,7 @@ object GameCoordinator {
         return bounded
     }
     fun openEditor(id:String,displayId:Int=SessionController.targetDisplayId) {
+        clearContextReturn("editor");runtimeDisplayProfile=null;runtimeProfileSource=null
         check(!DisplayResolutionController.changing) { "Espera a que termine el cambio de resolución" }
         check(SessionController.mode!=SessionMode.RECOVERING && SessionController.mode!=SessionMode.BLOCKED && !SessionController.releaseUnverified) { "Espera al cierre confirmado de la secuencia anterior antes de editar" }
         stopServiceWhenClosed=false
@@ -404,6 +499,12 @@ object GameCoordinator {
     }
     fun editCurrent() { (SessionController.activeProfileId ?: currentId ?: store().selected()?.id)?.let { openEditor(it) } }
     fun startProfile(id:String,cursor:Boolean=true,requireCurrentContext:Boolean=false,displayId:Int=SessionController.targetDisplayId) {
+        val automaticReturnEpoch=if(automaticReturnRequest) contextReturn.identity?.manualPauseEpoch else null
+        if(automaticReturnRequest && (automaticReturnEpoch==null || automaticReturnEpoch!=SessionController.manualPauseEpoch)) {
+            clearContextReturn("manual_pause");return
+        }
+        val returnEpoch=automaticReturnEpoch ?: SessionController.manualPauseEpoch
+        if(!automaticReturnRequest) { clearContextReturn("manual_start");runtimeDisplayProfile=null;runtimeProfileSource=null }
         check(!DisplayResolutionController.changing) { "Espera a que termine el cambio de resolución" }
         check(SessionController.mode!=SessionMode.RECOVERING && SessionController.mode!=SessionMode.BLOCKED && !SessionController.releaseUnverified) { "Recupera la secuencia anterior antes de iniciar" }
         stopServiceWhenClosed=false
@@ -415,12 +516,21 @@ object GameCoordinator {
         require(p.calibration.confirmed) { "Coloca los controles y guarda en el editor primero" }
         check(service!=null) { "Abre UwU Mouse para preparar la captura nativa" }
         GameCatalog.requireLaunchable(app,p.packageName)
+        service?.prepareKeyboardMode(p.id,p.packageName,displayId,continueCursorCycle=cursor && profileMenuCursor)
         val ticket=++operation; currentId=p.id; waiting=true; toolsRequested=true
+        if(automaticReturnRequest) contextReturn.rebase(ContextReturnGate.Identity(ticket,p.id,p.packageName,displayId,returnEpoch))
         refreshProfileLibrary(p.packageName,displayId)
         pendingCursorStart=cursor;startPending=true
         editor?.close(); bubble?.closeMenu();controls?.hide()
-        SessionController.pauseThen("Preparando perfil; sin reanudar entradas antiguas") { safe ->
+        SessionController.pauseThen("Preparando perfil; sin reanudar entradas antiguas",onCancelled={
+            if(ticket==operation) {
+                waiting=false;startPending=false;clearContextReturn("profile_start_cancelled");refreshControls()
+            }
+        }) { safe ->
             if(ticket!=operation) return@pauseThen
+            if(returnEpoch!=SessionController.manualPauseEpoch) {
+                waiting=false;startPending=false;clearContextReturn("manual_pause");refreshControls();return@pauseThen
+            }
             if(!safe) { waiting=false; fail("Recupera la secuencia anterior antes de iniciar"); return@pauseThen }
             try {
             if(requireCurrentContext) {
@@ -433,20 +543,20 @@ object GameCoordinator {
             SessionController.selectEditingTarget(p,displayId); SessionController.editorClosed();configurePresentation(displayId)
             store().select(p.id)
             if(requireCurrentContext) service?.refreshContext() else launch(p.packageName)
-            awaitTarget(p,ticket,requireCurrentContext) {
+            awaitTarget(p,ticket,requireCurrentContext,returnEpoch) {
                 val (width,height,rotation)=geometry()
                 val window=requireNotNull(service?.boundsForPackage(p.packageName)) { "No se pudo confirmar el área de la ventana" }
                 val frame=GameArea(window.left.toFloat(),window.top.toFloat(),window.right.toFloat(),window.bottom.toFloat())
-                if(p.calibration.screenWidth!=width || p.calibration.screenHeight!=height || p.calibration.rotation!=rotation ||
-                    (p.calibration.windowFrame!=null && p.calibration.windowFrame!=frame)) {
-                    startPending=false;message("Cambió la ventana; ajusta el mapeo y guarda");openEditor(p.id,displayId);return@awaitTarget
-                }
-                val prepared=ProfileCompiler.prepare(p,width,height,rotation,displayScope(displayId),frame)
+                val runtimeProfile=RuntimeProfileGeometry.adapt(p,width,height,rotation,displayScope(displayId),frame)
+                val prepared=ProfileCompiler.prepare(runtimeProfile,width,height,rotation,displayScope(displayId),frame)
                 geometryInvalidated=false
-                val area=p.calibration.area
+                val area=runtimeProfile.calibration.area
                 require(area.left>=window.left && area.top>=window.top && area.right<=window.right && area.bottom<=window.bottom) { "El área calibrada ya no cabe en la ventana; recalibra el perfil" }
                 activeWindow=Rect(window)
-                SessionController.armProfile(prepared,pendingCursorStart,displayId);startPending=false
+                runtimeDisplayProfile=runtimeProfile;runtimeProfileSource=p
+                if(!SessionController.tryArmProfileAfterInterruption(prepared,pendingCursorStart,displayId,returnEpoch))
+                    clearContextReturn("manual_pause")
+                startPending=false
                 refreshControls()
             }
             } catch(failure:Exception) { waiting=false;fail(failure,"No se pudo preparar esta pantalla","profile") }
@@ -472,7 +582,8 @@ object GameCoordinator {
         val options=ActivityOptions.makeBasic().apply { launchDisplayId=displayId }
         app.startActivity(intent,options.toBundle())
     }
-    private fun awaitTarget(profile:GameProfile,ticket:Long,stayInContext:Boolean=false,ready:()->Unit) {
+    private fun awaitTarget(profile:GameProfile,ticket:Long,stayInContext:Boolean=false,
+        expectedManualPauseEpoch:Long?=null,ready:()->Unit) {
         val requestedAt=SystemClock.uptimeMillis()
         val deadline=requestedAt+20_000
         var stableSince=0L
@@ -481,6 +592,9 @@ object GameCoordinator {
         val poll=object:Runnable {
             override fun run() {
                 if(ticket!=operation) return
+                if(expectedManualPauseEpoch!=null && expectedManualPauseEpoch!=SessionController.manualPauseEpoch) {
+                    waiting=false;startPending=false;clearContextReturn("manual_pause");refreshControls();return
+                }
                 val capture=service
                 capture?.refreshContext()
                 if(stayInContext && (capture?.currentApplicationPackage!=profile.packageName || !SessionController.targetConfirmed)) {
@@ -514,11 +628,12 @@ object GameCoordinator {
         resolutionPresentationAllowed:Boolean=false) {
         if(authorized && SessionController.active && SessionController.activeProfileId!=null) {
             if(currentWindow==null || activeWindow!=currentWindow) {
+                rememberActiveInterruption()
                 // Window metadata can disappear or change transiently (popup, system bar,
                 // accessibility root refresh). Pause safely without invalidating saved calibration.
-                // A new explicit start still checks stable bounds and ProfileCompiler checks
-                // screen dimensions/rotation. Only the editor commits a replacement calibration.
-                SessionController.pause("Cambió la ventana del juego; verifica el área antes de reanudar")
+                // A fresh return start checks stable bounds and compiles a RAM-only
+                // projection. Only the editor commits a replacement calibration.
+                SessionController.pause("Ventana del juego en transición")
             }
         }
         if(!authorized) {
@@ -558,19 +673,31 @@ object GameCoordinator {
             }
             presentationRestore=restore;main.postDelayed(restore,80)
         }
+        tryContextReturn(authorized,currentWindow)
     }
     /** Existing context observations drive closure; losing focus by itself only pauses mapping. */
-    internal fun observeTargetLifecycle(observation:GameTaskClosureGate.Observation,now:Long,
-        displayReady:Boolean,locked:Boolean) {
-        val identity=if(toolsRequested && SessionController.targetPackage!=SessionController.TARGET)
+    internal fun observeTargetLifecycle(observation:GameTaskClosureGate.Observation,now:Long) {
+        val requested=if(toolsRequested && SessionController.targetPackage!=SessionController.TARGET)
             GameTaskClosureGate.Identity(operation,SessionController.targetPackage,SessionController.targetDisplayId) else null
-        val mayClose=displayReady && !locked && !waiting && !startPending && !editorVisible &&
+        val identity=taskClosureOwner.reconcile(requested,SessionController.targetPackage,SessionController.targetDisplayId,
+            SessionController.mode==SessionMode.STOPPED)
+        // Closing an absent game remains possible after its display is removed or locked.
+        // Readiness, focus and lock checks still independently gate all input admission.
+        val mayClose=!waiting && !startPending && !editorVisible &&
             !SessionController.isTransitioning() && SessionController.mode!=SessionMode.STOPPED
         if(taskClosure.observe(identity,observation,now,mayClose)) {
             Log.i("UwUMouse","game_task_closed package=${SessionController.targetPackage} display=${SessionController.targetDisplayId}")
             stop()
         }
     }
+    /** Explicit diagnostics only; none of these snapshots run on the physical input path. */
+    fun lifecycleDiagnostics():Map<String,Any?> = mapOf(
+        "operation" to operation,"toolsRequested" to toolsRequested,"waiting" to waiting,
+        "startPending" to startPending,"editorVisible" to editorVisible,
+        "transitioning" to SessionController.isTransitioning(),"mode" to SessionController.mode.wire,
+        "needsTargetLifecycle" to needsTargetLifecycle,"gate" to taskClosure.diagnostics(),
+        "contextReturn" to contextReturn.diagnostics(),"runtimeGeometryAdapted" to
+            (runtimeDisplayProfile!=null && runtimeDisplayProfile!==runtimeProfileSource))
     fun refreshControls() {
         if(Looper.myLooper()!=Looper.getMainLooper()) { main.post { refreshControls() }; return }
         if(SessionClosurePolicy.mayStopForegroundService(stopServiceWhenClosed,SessionController.mode,
@@ -620,12 +747,18 @@ object GameCoordinator {
             mode==SessionMode.STOPPED -> "Detenida"
             else -> "Pausada"
         }
-        val profile=store().get(id)
+        val savedProfile=store().get(id)
+        val profile=runtimeDisplayProfile?.takeIf { it.id==id && runtimeProfileSource===savedProfile } ?: savedProfile
+        val profileFrame=profile?.calibration?.let { it.windowFrame ?: GameArea(0f,0f,it.screenWidth.toFloat(),it.screenHeight.toFloat()) }
+        val currentFrame=service?.boundsForPackage(SessionController.targetPackage)
+        val controlsFitCurrentWindow=profileFrame!=null && currentFrame!=null &&
+            profileFrame.left==currentFrame.left.toFloat() && profileFrame.top==currentFrame.top.toFloat() &&
+            profileFrame.right==currentFrame.right.toFloat() && profileFrame.bottom==currentFrame.bottom.toFloat()
         val presentation=bubble?.settingsSnapshot
         presentation?.let { service?.applyCursorSettings(it) }
         if(presentation?.monitorEnabled==true && SessionController.mode!=SessionMode.STOPPED && SessionController.targetConfirmed && !waiting && !recovering && !blocked) showMonitor(SessionController.targetPackage,SessionController.targetDisplayId)
         else hideMonitor()
-        if(!waiting && !DisplayResolutionController.changing && SessionController.targetConfirmed && mode!=SessionMode.STOPPED && profile!=null && presentation?.showControls==true && !geometryInvalidated && !recovering && !blocked && profile.calibration.confirmed) {
+        if(!waiting && !DisplayResolutionController.changing && SessionController.targetConfirmed && mode!=SessionMode.STOPPED && profile!=null && presentation?.showControls==true && !geometryInvalidated && controlsFitCurrentWindow && !recovering && !blocked && profile.calibration.confirmed) {
             controls?.show(profile,presentation.controlsOpacity)
             if(bubble?.copyMenuBounds(menuBounds)==true) controls?.avoid(menuBounds) else controls?.avoid(null)
         } else controls?.hide()
@@ -645,8 +778,10 @@ object GameCoordinator {
             },onVisualSettingsChanged={refreshControls()},profileItems=bubbleProfiles(),
             onCreateProfile={createBubbleProfile(it)},onActivateProfile={activateBubbleProfile(it)},
             onProfileKey={profileId,keyCode -> setBubbleProfileKey(profileId,keyCode)},onDeleteProfile={deleteBubbleProfile(it)},
+            onDuplicateProfile={duplicateBubbleProfile(it)},
             onExportProfile={openProfileFilePicker(it)},onImportProfile={openProfileFilePicker()},
-            displayResolution=resolutionSettings,onMenuInputFocusChanged={ service?.refreshMenuPointerSources() })
+            displayResolution=resolutionSettings,onMenuInputFocusChanged={ service?.refreshMenuPointerSources() },
+            keyboardModeEnabled=service?.keyboardModeEnabled==true,keyboardModeAvailable=service?.keyboardModeAvailable==true)
     }
     /** Authorized own-UI diagnostics use exactly the same inline System panel. */
     fun openDisplayResolutionSettings(displayId:Int) {
@@ -657,6 +792,7 @@ object GameCoordinator {
     /** Cancel pending target admissions without removing the user's System/Restore entry. */
     fun beginDisplayResolutionChange() {
         check(Looper.myLooper()==Looper.getMainLooper())
+        clearContextReturn("display_resolution");runtimeDisplayProfile=null;runtimeProfileSource=null
         // Keep access to System/Restore after closing the form. This never rearms mapping.
         resolutionToolsDisplayId=presentationDisplayId.takeIf { toolsRequested && resolutionPanelVisible } ?: -1
         operation++;waiting=false;startPending=false;settledTarget=null
@@ -672,7 +808,7 @@ object GameCoordinator {
         val current=monitor ?: return
         val context=monitorContext ?: return
         val appearance=bubble?.settingsSnapshot ?: return
-        current.updateSettings(appearance.monitorOpacity,appearance.monitorX,appearance.monitorY)
+        current.updateSettings(appearance.monitorOpacity,appearance.monitorSizePercent,appearance.monitorX,appearance.monitorY)
         if(!current.visible) {
             // Rebalance all existing passive windows before admitting another overlapping one.
             OverlayWindows.setMonitorActive(context,true)
@@ -684,6 +820,7 @@ object GameCoordinator {
     }
     private fun hideMonitor() {
         monitorSampler.stop()
+        monitorFpsSource=null
         val current=monitor ?: return
         if(!current.visible) return
         current.hide()
@@ -692,6 +829,7 @@ object GameCoordinator {
     }
     fun openControlsMenu(initialPage:String?=null) {
         if(!toolsRequested || waiting || editorVisible || !SessionController.targetConfirmed) return
+        clearContextReturn("menu_opened")
         if(SessionController.mode==SessionMode.RECOVERING || SessionController.mode==SessionMode.BLOCKED || SessionController.releaseUnverified) {
             refreshControls();guardPresentation("menu") { bubble?.openMenu(initialPage) };return
         }
@@ -699,19 +837,76 @@ object GameCoordinator {
         // injection fail. Pause before showing it, including camera-toggle work in flight.
         if(SessionController.contacts!=0 || (SessionController.active && !SessionController.cursorMode && service?.mouseCaptured==true)) return
         profileMenuCursor=SessionController.cursorMode
-        SessionController.pauseThen("Menú de controles; mapeo pausado") { safe ->
-            refreshControls()
-            if(safe && toolsRequested && SessionController.targetConfirmed) guardPresentation("menu") { bubble?.openMenu(initialPage) }
+        val keyboardPause=++keyboardMenuPauseSerial
+        keyboardMenuPauseTicket=if(profileMenuCursor) keyboardPause else 0L
+        keyboardMenuManualPauseEpoch=SessionController.manualPauseEpoch
+        keyboardMenuPauseIdentity=SessionController.statusIdentity()
+        try {
+            SessionController.pauseThen("Menú de controles; mapeo pausado") { safe ->
+                try {
+                    refreshControls()
+                    if(safe && toolsRequested && SessionController.targetConfirmed) guardPresentation("menu") { bubble?.openMenu(initialPage) }
+                } finally {
+                    if(keyboardMenuPauseTicket==keyboardPause) {
+                        keyboardMenuPauseTicket=0L;keyboardMenuPauseIdentity=null
+                    }
+                    service?.refreshMenuPointerSources()
+                }
+            }
+            // pauseThen advances generation synchronously and posts its publications
+            // to main. A later unrelated pause can suppress its callback entirely.
+            if(keyboardMenuPauseTicket==keyboardPause) keyboardMenuPauseIdentity=SessionController.statusIdentity()
+        } catch(failure:RuntimeException) {
+            if(keyboardMenuPauseTicket==keyboardPause) {
+                keyboardMenuPauseTicket=0L;keyboardMenuPauseIdentity=null
+            }
+            service?.refreshMenuPointerSources()
+            throw failure
         }
     }
     private fun keyboardMode() {
-        SessionController.pauseThen("Modo teclado y rat\u00f3n") { safe ->
+        clearContextReturn("manual_keyboard_mode")
+        if(!toolsRequested || waiting || editorVisible || !bubbleMenuVisible ||
+            !SessionController.targetConfirmed || SessionController.isTransitioning() ||
+            SessionController.releaseUnverified) return
+        val capture=service ?: return
+        if(capture.keyboardModeEnabled) {
+            capture.toggleKeyboardMode()
             refreshControls()
-            if(safe && toolsRequested && SessionController.targetConfirmed) guardPresentation("menu") { bubble?.openMenu() }
+            return
         }
+        val id=currentId ?: SessionController.activeProfileId ?: return
+        val displayId=SessionController.targetDisplayId
+        val profile=runCatching { matchingProfile(id,displayId) }.getOrNull()
+        if(profile?.calibration?.confirmed!=true) {
+            message("Guarda un perfil calibrado para volver al juego con el teclado")
+            return
+        }
+        if(!capture.toggleKeyboardMode()) {
+            refreshControls()
+            return
+        }
+        // Authorize the cursor return before startProfile closes the menu and refreshes
+        // capture. Text input belongs to this profile, display and explicit cursor cycle.
+        val wasCursor=profileMenuCursor
+        profileMenuCursor=true
+        keyboardMenuManualPauseEpoch=SessionController.manualPauseEpoch
+        runCatching { startProfile(profile.id,cursor=true,requireCurrentContext=true,displayId=displayId) }
+            .onFailure {
+                profileMenuCursor=wasCursor
+                if(bubbleMenuVisible && capture.keyboardModeEnabled) capture.toggleKeyboardMode()
+                message(it.message ?: "No se pudo volver al juego con el teclado")
+                refreshControls()
+            }
+    }
+    fun pauseByUser() {
+        clearContextReturn("manual_pause")
+        SessionController.pauseByUser()
     }
     fun stop() {
         check(Looper.myLooper()==Looper.getMainLooper())
+        clearContextReturn("stopped");runtimeDisplayProfile=null;runtimeProfileSource=null
+        taskClosureOwner.clear()
         val wasEditing=editorVisible
         stopServiceWhenClosed=true
         operation++; waiting=false; startPending=false;toolsRequested=false;resolutionToolsDisplayId=-1;settledTarget=null;profileKeys=emptyMap();profileRows=emptyList()
@@ -727,6 +922,7 @@ object GameCoordinator {
     /** Explicit closure action only: restores the immutable original context, never mapping. */
     fun focusPendingClosure():Boolean {
         check(Looper.myLooper()==Looper.getMainLooper())
+        clearContextReturn("explicit_closure")
         val target=SessionController.recoveryTargetPackage ?: return false
         val displayId=SessionController.recoveryTargetDisplayId
         check(displayId==SessionController.targetDisplayId && target==SessionController.targetPackage) {
@@ -746,15 +942,17 @@ object GameCoordinator {
         }
         return true
     }
-    fun clearTools() { operation++; waiting=false; startPending=false;toolsRequested=false;resolutionToolsDisplayId=-1;settledTarget=null;profileKeys=emptyMap();profileRows=emptyList(); hideMonitor();editor?.close(); bubble?.hide();controls?.hide(); currentId=null }
+    fun clearTools() { clearContextReturn("tools_closed");runtimeDisplayProfile=null;runtimeProfileSource=null;taskClosureOwner.clear();operation++; waiting=false; startPending=false;toolsRequested=false;resolutionToolsDisplayId=-1;settledTarget=null;profileKeys=emptyMap();profileRows=emptyList(); hideMonitor();editor?.close(); bubble?.hide();controls?.hide(); currentId=null }
     fun geometryChanged() {
+        rememberActiveInterruption();contextReturn.invalidateStability()
         geometryInvalidated=true;settledTarget=null;controls?.hide()
         if(editorVisible) { recordEditorClose("geometry_changed"); editor?.close(); SessionController.editorClosed() }
         if(SessionController.active || SessionController.activeProfileId!=null)
-            SessionController.pause("Cambió la pantalla; vuelve a iniciar para verificar el perfil")
+            SessionController.pause("Pantalla en transición; recuperando contexto")
     }
     fun displayUnavailable(displayId:Int) {
         if(displayId!=SessionController.targetDisplayId) return
+        clearContextReturn("display_unavailable");runtimeDisplayProfile=null;runtimeProfileSource=null
         operation++;waiting=false;startPending=false;toolsRequested=false;resolutionToolsDisplayId=-1;settledTarget=null;activeWindow=null
         profileKeys=emptyMap();profileRows=emptyList()
         if(editorVisible) recordEditorClose("display_removed")
@@ -787,9 +985,11 @@ object GameCoordinator {
     fun presentationUnavailable(failure:RuntimeException,phase:String="overlay") {
         require(failure is WindowManager.BadTokenException || failure is WindowManager.InvalidDisplayException || failure is SecurityException)
         if(Looper.myLooper()!=Looper.getMainLooper()) { main.post { presentationUnavailable(failure,phase) };return }
+        clearContextReturn("presentation_unavailable");runtimeDisplayProfile=null;runtimeProfileSource=null
         val displayId=presentationDisplayId.takeIf { it>=0 } ?: SessionController.targetDisplayId
         val oldEditor=editor;val oldBubble=bubble;val oldControls=controls;val oldMonitor=monitor;val oldVisual=statusVisual
         monitorSampler.stop()
+        monitorFpsSource=null
         operation++;waiting=false;startPending=false;toolsRequested=false;resolutionToolsDisplayId=-1;settledTarget=null;activeWindow=null
         profileKeys=emptyMap();profileRows=emptyList()
         presentationRestore?.let { main.removeCallbacks(it) };presentationRestore=null
