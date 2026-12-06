@@ -2,7 +2,7 @@
 
 UwU Mouse maps a physical keyboard and mouse to touch controls on **Android 14 and later**. It runs locally on the device, with a Flutter interface and a native Kotlin/C++ mapping engine. The current version is defined in [pubspec.yaml](pubspec.yaml).
 
-[Español](README.es.md) · [Changelog](CHANGELOG.md) · [Releases](https://github.com/BryamContreras/UwU-Mouse/releases)
+[Changelog](CHANGELOG.md) · [Releases](https://github.com/)
 
 ## Get started
 
@@ -29,17 +29,11 @@ The engine runs on the device under an authorized ADB shell identity. External i
 
 The minimum supported version is Android 14 (API 34). CI checks Android 14–17 framework behavior and builds the same application for **arm64-v8a**, **armeabi-v7a** and **x86_64**. Automated tests do not certify every manufacturer, accessory or game. The custom resolution feature was checked on a Samsung Android 14 phone with HDMI mirroring; physical DeX testing of the latest inline controls remains outstanding. Long gaming sessions and end-to-end latency require separate physical testing.
 
-See the English [architecture overview](docs/ARCHITECTURE_EN.md), [CI guide](docs/CI_EN.md) and [module READMEs](android/). Detailed historical measurements and compatibility contracts remain available in Spanish in the [architecture](ARCHITECTURE.md), [performance review](PERFORMANCE_REVIEW.md), [Android compatibility](docs/ANDROID_COMPATIBILITY.md) and [CI guide](docs/CI_ANDROID.md).
+See architecture project  [architecture overview](docs/ARCHITECTURE.md), [CI guide](docs/CI_ANDROID.md).
 
 ## Build and install
 
-GitHub Actions builds development APKs and SHA-256 checksums. Download a matching APK from [Releases](https://github.com/BryamContreras/UwU-Mouse/releases) or a successful **Android APKs** workflow. Main-branch builds use the repository's persistent development certificate; pull requests without the signing secret use an ephemeral certificate.
-
-The shared toolchain is specified in [android/toolchain.properties](android/toolchain.properties). On Windows, run:
-
-```powershell
-.\scripts\Build.ps1 -Release
-```
+GitHub Actions builds development APKs and SHA-256 checksums. 
 
 This runs the architecture checks, Flutter analysis and tests, Android tests and lint, then builds and verifies the APK. To build separate APKs manually:
 
@@ -48,6 +42,3 @@ flutter pub get --enforce-lockfile
 flutter build apk --release --split-per-abi --android-project-arg=force-version-code-ignoring-abi=true
 ```
 
-For updates with the same application ID and certificate, stop the mapping session and backend, install over the existing application, and reactivate the engine. Version 0.3.4 changed the Android application ID to `dev.uwumouse.app`: Android treats it as a new app, so export profiles from 0.3.3 or earlier before switching, then import them and grant permissions again. See the [migration guide](docs/MIGRATION_0_3_4.md).
-
-No general project license has been defined. Dependencies retain their respective licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
