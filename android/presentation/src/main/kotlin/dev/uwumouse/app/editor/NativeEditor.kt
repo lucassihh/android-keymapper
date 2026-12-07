@@ -65,6 +65,16 @@ private fun editorKeyLabel(code:Int):String=when(code) {
     else -> KeyEvent.keyCodeToString(code).removePrefix("KEYCODE_")
 }
 
+/** Maps Android's keyboard-style BACK/FORWARD aliases only when the source is a mouse. */
+internal fun editorMouseSideButton(keyCode:Int, mouseDevice:Boolean):Int {
+    if(!mouseDevice) return 0
+    return when(keyCode) {
+        KeyEvent.KEYCODE_BACK -> MotionEvent.BUTTON_BACK
+        KeyEvent.KEYCODE_FORWARD -> MotionEvent.BUTTON_FORWARD
+        else -> 0
+    }
+}
+
 /** Main-thread editor. The session owner must finish touches and disable capture before show(). */
 class NativeEditor(
     private val service: Context,
@@ -183,6 +193,8 @@ class NativeEditor(
             PointerIcon.getSystemIcon(context,PointerIcon.TYPE_NULL)
         private fun trackEditorPointer(event:MotionEvent) {
             if(!event.isFromSource(InputDevice.SOURCE_MOUSE)) return
+            observedMouseDeviceIds.add(event.deviceId)
+            InputDevice.getDevice(event.deviceId)?.descriptor?.let(observedMouseDeviceDescriptors::add)
             cursorScreenX=event.rawX;cursorScreenY=event.rawY
             cursorShown=event.actionMasked!=MotionEvent.ACTION_HOVER_EXIT
             postInvalidateOnAnimation()
@@ -208,6 +220,11 @@ class NativeEditor(
         private var pendingBinding: String? = null
         private var capturedKey = -1
         private var capturedKeyMouseDevice:Int?=null
+        // Some Android input stacks deliver a mouse's BACK/FORWARD as KEYCODE_BACK /
+        // KEYCODE_FORWARD with a keyboard source. Remember devices observed through
+        // MotionEvent and also consult InputDevice capabilities in dispatchKeyEvent.
+        private val observedMouseDeviceIds=HashSet<Int>()
+        private val observedMouseDeviceDescriptors=HashSet<String>()
         private var capturedSuspendMouseButton=0
         private var capturedSuspendMouseDevice=-1
         private var capturedSuspendMouseTouch=false
@@ -1172,36 +1189,41 @@ class NativeEditor(
         }
 
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            val fromMouse=event.isFromSource(InputDevice.SOURCE_MOUSE)
+            val inputDevice=InputDevice.getDevice(event.deviceId)
+            val mouseDevice=event.deviceId in observedMouseDeviceIds ||
+                inputDevice?.supportsSource(InputDevice.SOURCE_MOUSE)==true ||
+                (inputDevice?.descriptor?.let(observedMouseDeviceDescriptors::contains)==true)
+            val sideButton=editorMouseSideButton(event.keyCode,mouseDevice)
+
+            // Consume the matching release for a key captured from this exact device.
+            // Do not require event.isFromSource(SOURCE_MOUSE): Android may label the
+            // synthesized BACK/FORWARD KeyEvent as SOURCE_KEYBOARD.
             if(capturedKey==event.keyCode && event.action==KeyEvent.ACTION_UP &&
-                (capturedKeyMouseDevice==null || (fromMouse && capturedKeyMouseDevice==event.deviceId))) {
+                ((capturedKeyMouseDevice==null && sideButton==0) || capturedKeyMouseDevice==event.deviceId)) {
                 capturedKey=-1;capturedKeyMouseDevice=null
-                if(fromMouse) releaseCapturedSuspendMouse(event.deviceId,event.eventTime)
+                if(sideButton!=0) releaseCapturedSuspendMouse(event.deviceId,event.eventTime)
                 return true
             }
-            // Android synthesizes BACK/FORWARD keys as well as mouse-button events.
-            // Deduplicate only the physical press captured by this binding operation.
-            val sideButton=if(fromMouse) when(event.keyCode) {
-                KeyEvent.KEYCODE_BACK -> MotionEvent.BUTTON_BACK
-                KeyEvent.KEYCODE_FORWARD -> MotionEvent.BUTTON_FORWARD
-                else -> 0
-            } else 0
-            if(sideButton!=0 && capturedSuspendMouseDevice==event.deviceId &&
-                (capturedSuspendMouseButton==sideButton || (event.action==KeyEvent.ACTION_UP &&
-                    lastSuspendMouseButton==sideButton && lastSuspendMouseReleaseTime==event.eventTime))) {
-                if(event.action==KeyEvent.ACTION_DOWN) { capturedKey=event.keyCode;capturedKeyMouseDevice=event.deviceId }
-                if(event.action==KeyEvent.ACTION_UP) releaseCapturedSuspendMouse(event.deviceId,event.eventTime)
+
+            // A mouse side button must never fall through to Android's BACK navigation
+            // or this editor's cancel() handler, even when no binding is pending.
+            if(sideButton!=0) {
+                if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) {
+                    capturedKey=event.keyCode
+                    capturedKeyMouseDevice=event.deviceId
+                    when(pendingBinding) {
+                        "cameraSuspend" -> bindSuspendMouse(sideButton,event.deviceId)
+                        "action","macro" -> bindMouseTrigger(requireNotNull(pendingBinding),sideButton)
+                    }
+                }
                 return true
             }
+
             val binding = pendingBinding
             if (binding != null) {
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     capturedKey = event.keyCode
-                    capturedKeyMouseDevice=if(fromMouse) event.deviceId else null
-                    if(binding=="cameraSuspend" && sideButton!=0) {
-                        bindSuspendMouse(sideButton,event.deviceId)
-                        return true
-                    }
+                    capturedKeyMouseDevice=null
                     pendingBinding = null
                     try { draft.bindKey(binding,event.keyCode) }
                     catch(e:IllegalArgumentException) { showPanel();error.text=e.message;refresh();return true }

@@ -1,3 +1,10 @@
+## Mouse side-button navigation fix
+
+- O editor agora identifica BACK/FORWARD pela capacidade do dispositivo (`InputDevice.supportsSource(SOURCE_MOUSE)`) e também pelos dispositivos já observados em eventos de mouse.
+- Durante a atribuição de ações/macros, `KEYCODE_BACK` e `KEYCODE_FORWARD` são convertidos para M4/M5, mesmo quando o Android os entrega como eventos de teclado.
+- Os eventos laterais do mouse são consumidos no editor mesmo sem uma atribuição pendente, impedindo que BACK feche/cancele o editor ou acione a navegação do sistema.
+- Adicionados testes unitários para a conversão dos aliases e para não converter teclas BACK/FORWARD de teclados comuns.
+
 
 ## Mouse extras
 
