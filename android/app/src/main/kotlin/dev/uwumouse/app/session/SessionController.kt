@@ -189,7 +189,7 @@ object SessionController {
                         cursorActionRunner?.input("key",code,x!=0f)==true -> publishActionState()
                         repeatRunner?.input("key",code,x!=0f,canStart)==true -> publishActionState()
                         macroRunner?.input("key",code,x!=0f,canStart)==true -> publishMacroState()
-                        canStart -> engine?.key(code,x!=0f)
+                        canStart || x==0f -> engine?.key(code,x!=0f)
                     }
                 }
                 2 -> {
@@ -200,7 +200,9 @@ object SessionController {
                         macroRunner?.input("mouse",code,x!=0f,canStart)==true -> { publishMacroState();true }
                         else -> false
                     }
-                    val recognized=if(command || !canStart) false else engine?.mouseButton(code,x!=0f)==true
+                    // Never admit a new mapped DOWN during a handoff, but do not
+                    // lose UP for a button that was held before temporary suspension.
+                    val recognized=if(command || (!canStart && x!=0f)) false else engine?.mouseButton(code,x!=0f)==true
                     if(code==MappingEngine.LEFT_BUTTON) precisionAimFilter.setFiring(x!=0f && recognized)
                     val cadence=fireCadenceRunner
                     val cadenceCanStart=canStart && recognized && engine?.lastOperationSucceeded==true && composer?.paused==false
@@ -264,6 +266,23 @@ object SessionController {
                         publishEngineState()
                         if(active && run==generation) beginCursorCommand(run,code,requestedCursor)
                     } else publishMouse(run, runtimeProfile!=null || camera,code,requestedCursor)
+                }
+                9 -> {
+                    // Hold-to-suspend is not a full mode change: preserve WASD,
+                    // firing and every other mapped contact while handing the
+                    // camera owner to/from the temporary cursor.
+                    val requestedCursor=pointerTransition.requestedCursor(code) ?: return@InputQueue
+                    precisionAimFilter.reset()
+                    camera = !requestedCursor
+                    if(runtimeProfile!=null) {
+                        val ok=if(camera) engine?.leaveCursorModePreservingControls()==true
+                            else engine?.enterCursorModePreservingControls()==true
+                        if(!ok) { if(active) pause("No se pudo suspender/reanudar la cámara");return@InputQueue }
+                        state=if(camera) "Juego activo" else "Cursor del juego activo"
+                    } else {
+                        engine?.setCameraEnabled(camera)
+                    }
+                    publishMouse(run, runtimeProfile!=null || camera,code,requestedCursor,temporaryHold=true)
                 }
                 5 -> if(!camera && runtimeProfile!=null && !pointerTransition.pending && cursorActionRunner?.pending!=true) engine?.cursorButton(code!=0,x,y)
                 6 -> if(!camera && runtimeProfile!=null && !pointerTransition.pending && cursorActionRunner?.pending!=true) engine?.cursorMove(x,y)
@@ -495,13 +514,14 @@ object SessionController {
         cameraPacerWakeup=null;cameraPacer?.discard();cameraPacer=null
     }
 
-    private fun publishMouse(run: Long, enabled: Boolean,modeTicket:Int?=null,appliedCursor:Boolean=false) {
+    private fun publishMouse(run: Long, enabled: Boolean,modeTicket:Int?=null,appliedCursor:Boolean=false,
+        temporaryHold:Boolean=false) {
         main.post { synchronized(this) {
             if (run == generation) {
                 environment.captureMouse(enabled && active && targetConfirmed && (runtimeProfile!=null || camera),run)
                 modeTicket?.let { ticket ->
                     pointerTransition.acknowledge(ticket,appliedCursor)?.let { next ->
-                        if(active && targetConfirmed) queue.offer(4,code=next,generation=run)
+                        if(active && targetConfirmed) queue.offer(if(temporaryHold) 9 else 4,code=next,generation=run)
                     }
                     worker.post {
                         if(run==generation && active && targetConfirmed) {
@@ -962,7 +982,7 @@ object SessionController {
             if(cameraShortcutEnabled() && code==shortcuts.cameraToggle) { if(down) requestPointerMode(); return }
             val suspendKey=runtimeProfile?.profile?.camera?.suspendKey ?: 0
             if(cameraShortcutEnabled() && suspendKey>0 && code==suspendKey) {
-                pointerTransition.hold(down)?.let { queue.offer(4,code=it,generation=generation) }
+                pointerTransition.hold(down)?.let { queue.offer(9,code=it,generation=generation) }
                 return
             }
             if(shortcuts.edit>0 && code==shortcuts.edit) { if(down) main.post { events.requestEditor() }; return }
@@ -973,7 +993,7 @@ object SessionController {
             if(!down && code in (runtimeProfile?.bindings?.macroKeys ?: emptySet())) {
                 queue.offer(1,code,0f,generation=generation);return
             }
-            if(pointerTransitionPending) return
+            if(pointerTransitionPending && down) return
             if(runtimeProfile?.bindings?.handlesKey(code)==true) queue.offer(1,code,if(down)1f else 0f,generation=generation)
             return
         }
@@ -983,7 +1003,7 @@ object SessionController {
             SessionKeyAction.PASS_THROUGH -> return
             SessionKeyAction.MAPPING -> Unit
         }
-        if(!pointerTransitionPending) queue.offer(1, code, if (down) 1f else 0f, generation=generation)
+        if(!pointerTransitionPending || !down) queue.offer(1, code, if (down) 1f else 0f, generation=generation)
     }
     private fun requestPointerMode() { pointerTransition.toggleBase()?.let { queue.offer(4,code=it,generation=generation) } }
     fun cameraShortcutEnabled():Boolean=runtimeProfile?.bindings?.cameraMappingEnabled!=false
@@ -994,7 +1014,7 @@ object SessionController {
     fun cameraSuspendButton(code:Int,down:Boolean):Boolean {
         if(!active || !targetConfirmed || !isCameraSuspendButton(code)) return false
         inputMouseCount.incrementAndGet()
-        pointerTransition.hold(down)?.let { queue.offer(4,code=it,generation=generation) }
+        pointerTransition.hold(down)?.let { queue.offer(9,code=it,generation=generation) }
         return true
     }
     /** Cold presentation setup, before the cursor window becomes visible. */

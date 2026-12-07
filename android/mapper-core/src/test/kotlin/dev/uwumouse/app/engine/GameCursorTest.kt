@@ -6,11 +6,11 @@ import dev.uwumouse.app.backend.recovery.RecoveryJournal
 import dev.uwumouse.app.backend.recovery.RecoveryInjectionState
 
 class GameCursorTest {
-    private class Harness(rejectCancel:Boolean=false) {
+    private class Harness(rejectCancel:Boolean=false,bindings:MappingBindings=MappingBindings()) {
         var clock=1000L
         val frames=mutableListOf<TouchFrame>()
         val composer=TouchComposer({++clock},{ frames.add(it);!rejectCancel || it.action and 0xff !in listOf(1,3,6) })
-        val engine=MappingEngine(composer,MappingGeometry(1000f,2000f))
+        val engine=MappingEngine(composer,MappingGeometry(1000f,2000f),bindings)
     }
     @Test fun cursorClickAndDragUseOneStableOwnerAndHoverDoesNotInject() {
         val h=Harness();assertTrue(h.engine.enterCursorMode())
@@ -40,6 +40,49 @@ class GameCursorTest {
         assertTrue(h.engine.cameraEnabled);assertFalse(h.engine.cursorEnabled)
         h.engine.key(MappingEngine.W,false)
         assertEquals(0,h.composer.activeCount)
+    }
+
+    @Test fun temporaryCursorSuspensionPreservesHeldMovementAndOtherMappedContacts() {
+        val h=Harness()
+        h.engine.key(MappingEngine.W,true)
+        h.engine.key(MappingEngine.SPACE,true)
+        h.engine.setCameraEnabled(true)
+        assertTrue(h.engine.relativeMouse(5f,2f))
+        val before=h.composer.snapshot().associateBy { it.owner }
+        assertTrue(before.containsKey(MappingEngine.JOYSTICK_OWNER))
+        assertTrue(before.containsKey(MappingEngine.ACTION_OWNER))
+        assertTrue(before.containsKey(MappingEngine.CAMERA_OWNER))
+
+        assertTrue(h.engine.enterCursorModePreservingControls())
+        val suspended=h.composer.snapshot().associateBy { it.owner }
+        assertFalse(suspended.containsKey(MappingEngine.CAMERA_OWNER))
+        assertEquals(before[MappingEngine.JOYSTICK_OWNER],suspended[MappingEngine.JOYSTICK_OWNER])
+        assertEquals(before[MappingEngine.ACTION_OWNER],suspended[MappingEngine.ACTION_OWNER])
+        assertTrue(h.engine.cursorEnabled)
+
+        assertTrue(h.engine.cursorButton(true,300f,400f))
+        assertTrue(h.engine.key(MappingEngine.W,false))
+        assertFalse(h.composer.snapshot().any { it.owner==MappingEngine.JOYSTICK_OWNER })
+        assertTrue(h.composer.snapshot().any { it.owner==MappingEngine.ACTION_OWNER })
+        assertTrue(h.engine.key(MappingEngine.SPACE,false))
+        assertFalse(h.composer.snapshot().any { it.owner==MappingEngine.ACTION_OWNER })
+
+        assertTrue(h.engine.cursorButton(false,300f,400f))
+        assertTrue(h.engine.leaveCursorModePreservingControls())
+        assertTrue(h.engine.cameraEnabled)
+        assertFalse(h.engine.cursorEnabled)
+        assertTrue(h.engine.relativeMouse(2f,1f))
+        assertTrue(h.composer.snapshot().any { it.owner==MappingEngine.CAMERA_OWNER })
+    }
+
+    @Test fun temporaryCursorSuspensionStillProcessesMouseUpForPreviouslyHeldMappedButton() {
+        val h=Harness(bindings=MappingBindings(actionButton=null,
+            touches=listOf(PreparedTouch("mapped-fire",850f,1300f,button=2))))
+        h.engine.mouseButton(2,true)
+        assertTrue(h.composer.snapshot().any { it.owner=="mapped-fire" })
+        assertTrue(h.engine.enterCursorModePreservingControls())
+        assertTrue(h.engine.mouseButton(2,false))
+        assertFalse(h.composer.snapshot().any { it.owner=="mapped-fire" })
     }
 
     @Test fun diagonalMovementAndKeyboardActionCanShareTheCursorTouchStream() {

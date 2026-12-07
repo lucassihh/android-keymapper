@@ -154,6 +154,38 @@ class MappingEngine(
         if(!releaseForModeChange()) return false
         return setCameraEnabled(true)
     }
+
+    /**
+     * Temporary camera suspension used by the hold-to-cursor shortcut.
+     * Unlike an explicit mode change, mapped contacts and physical key/button
+     * ownership remain alive; only the camera and cursor owners may change.
+     */
+    fun enterCursorModePreservingControls():Boolean {
+        if(composer.paused || composer.releaseUnverified) { lastOperationSucceeded=false;return false }
+        uwuCamera?.reset()
+        if(!composer.end(CAMERA_OWNER)) return failed()
+        cameraEnabled=false
+        cursorEnabled=true
+        cameraX=geometry.cameraX.toDouble();cameraY=geometry.cameraY.toDouble()
+        continuousTravel=0.0
+        lastCameraId=null
+        lastOperationSucceeded=true
+        return true
+    }
+
+    /** Return from a temporary suspension without reseeding or releasing mapped controls. */
+    fun leaveCursorModePreservingControls():Boolean {
+        if(composer.paused || composer.releaseUnverified) { lastOperationSucceeded=false;return false }
+        if(!composer.end(CURSOR_OWNER)) return failed()
+        cursorEnabled=false
+        cameraEnabled=bindings.cameraMappingEnabled
+        if(cameraEnabled) uwuCamera?.activate()
+        cameraX=geometry.cameraX.toDouble();cameraY=geometry.cameraY.toDouble()
+        continuousTravel=0.0
+        lastCameraId=null
+        lastOperationSucceeded=true
+        return true
+    }
     private fun releaseForModeChange():Boolean {
         uwuCamera?.reset()
         physicalKeys.clear();physicalButtons.clear();fireAim=null;lastHorizontal=0;lastVertical=0;cameraEnabled=false;cursorEnabled=false
@@ -198,7 +230,20 @@ class MappingEngine(
     }
 
     fun mouseButton(button: Int, down: Boolean): Boolean {
-        if(cursorEnabled) return false
+        if(cursorEnabled) {
+            // Do not start new mapped mouse actions in cursor mode, but always
+            // honor UP for actions that were already held before suspension.
+            if(!down && physicalButtons.remove(button)) {
+                val touch=bindings.touches.firstOrNull { it.button==button }
+                lastOperationSucceeded=if(touch?.mouseAim==true) {
+                    val ended=composer.end(touch.owner)
+                    fireAim=null;ended
+                } else if(touch!=null) composer.end(touch.owner)
+                else composer.end(FIRE_OWNER)
+                return true
+            }
+            return false
+        }
         if (!bindings.handlesButton(button)) return false
         if (composer.paused) return true
         val changed=if(down) physicalButtons.add(button) else physicalButtons.remove(button)
