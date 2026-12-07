@@ -1117,6 +1117,7 @@ class NativeEditor(
                     else -> if(pendingBinding=="action") "Coloca otra acción o asigna una tecla a la última. Toca Acción para terminar." else "Coloca las acciones. Toca Acción de nuevo para terminar."
                 }
                 pendingBinding=="cameraSuspend" -> "Pulsa una tecla o un botón del mouse para suspender."
+                pendingBinding=="action" || pendingBinding=="macro" -> "Pulsa una tecla o un botón del mouse para $bindingName."
                 pendingBinding!=null -> "Pulsa una tecla para $bindingName."
                 invalidWaits.isNotEmpty() || invalidIntervals.isNotEmpty() || invalidRepeatDurations.isNotEmpty() || invalidCadence.isNotEmpty() -> "Corrige el campo marcado antes de guardar."
                 else -> "" }
@@ -1225,12 +1226,25 @@ class NativeEditor(
             if(capturedSuspendMouseDevice!=deviceId) return
             capturedSuspendMouseButton=0;lastSuspendMouseReleaseTime=eventTime
         }
+        private fun bindMouseTrigger(field:String,button:Int) {
+            try {
+                draft.bindMouse(field,button)
+                error.text=""
+            } catch(failure:IllegalArgumentException) {
+                error.text=failure.message
+            }
+            pendingBinding=null
+            if(field=="macro") showPanel() else refresh()
+        }
         override fun dispatchGenericMotionEvent(event:MotionEvent):Boolean {
             trackEditorPointer(event)
             if(event.isFromSource(InputDevice.SOURCE_MOUSE)) {
                 val button=event.actionButton
                 if(event.actionMasked==MotionEvent.ACTION_BUTTON_PRESS && button in intArrayOf(1,2,4,8,16)) {
-                    if(pendingBinding=="cameraSuspend") { bindSuspendMouse(button,event.deviceId);return true }
+                    when(pendingBinding) {
+                        "cameraSuspend" -> { bindSuspendMouse(button,event.deviceId);return true }
+                        "action", "macro" -> { bindMouseTrigger(requireNotNull(pendingBinding),button);return true }
+                    }
                     if(capturedSuspendMouseDevice==event.deviceId && capturedSuspendMouseButton==button) return true
                 }
                 if(event.actionMasked==MotionEvent.ACTION_BUTTON_RELEASE && capturedSuspendMouseDevice==event.deviceId &&
@@ -1247,10 +1261,13 @@ class NativeEditor(
                 return true
             }
             if(event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-                if(event.actionMasked==MotionEvent.ACTION_DOWN && pendingBinding=="cameraSuspend") {
+                if(event.actionMasked==MotionEvent.ACTION_DOWN && pendingBinding in setOf("cameraSuspend","action","macro")) {
                     val button=intArrayOf(1,2,4,8,16).firstOrNull { event.buttonState and it!=0 }
                     if(button!=null) {
-                        capturedSuspendMouseTouch=true;bindSuspendMouse(button,event.deviceId);return true
+                        if(pendingBinding=="cameraSuspend") {
+                            capturedSuspendMouseTouch=true;bindSuspendMouse(button,event.deviceId)
+                        } else bindMouseTrigger(requireNotNull(pendingBinding),button)
+                        return true
                     }
                 }
                 if(event.actionMasked==MotionEvent.ACTION_DOWN && capturedSuspendMouseDevice==event.deviceId &&

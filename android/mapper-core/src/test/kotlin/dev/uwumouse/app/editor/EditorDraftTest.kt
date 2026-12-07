@@ -59,6 +59,22 @@ class EditorDraftTest {
         assertTrue(ProfileValidator.validate(d.save()).isEmpty())
     }
 
+    @Test fun middleMouseButtonCanBeAssignedToActionsAndMacrosAndSurvivesProfileCodec() {
+        val d=EditorDraft(original(),1000,600,0)
+        d.addAction(500f,300f)
+        d.bindMouse("action",4)
+        d.addMacro(600f,350f)
+        d.bindMouse("macro",4)
+        val saved=d.save()
+        assertEquals("mouse",saved.actions.last().triggerKind)
+        assertEquals(4,saved.actions.last().code)
+        assertEquals("mouse",saved.macros.single().triggerKind)
+        assertEquals(4,saved.macros.single().code)
+        assertEquals(saved,ProfileCodec.decode(ProfileCodec.encode(saved)))
+        try { d.bindMouse("action",3);fail("Unsupported mouse button must be rejected") }
+        catch(_:IllegalArgumentException) { }
+    }
+
     @Test fun macroMarkersPointsAndWaitsEditTransactionallyWithoutMovingOtherControls() {
         val p=original();val d=EditorDraft(p,1000,600,0)
         d.addMacro(500f,300f)

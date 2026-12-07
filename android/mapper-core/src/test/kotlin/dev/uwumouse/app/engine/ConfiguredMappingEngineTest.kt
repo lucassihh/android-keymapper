@@ -52,6 +52,18 @@ class ConfiguredMappingEngineTest {
         assertFalse(h.frames.any { it.action == TouchComposer.CANCEL })
     }
 
+    @Test fun middleMouseActionBeginsAndReleasesItsOwnContact() {
+        val h=Harness(MappingBindings(actionKey=null,actionButton=4))
+        h.engine.key(MappingEngine.W,true)
+        assertFalse(h.engine.mouseButton(1,true))
+        assertTrue(h.engine.mouseButton(4,true))
+        assertEquals(2,h.composer.activeCount)
+        val joystick=h.composer.snapshot().single { it.owner==MappingEngine.JOYSTICK_OWNER }
+        assertTrue(h.engine.mouseButton(4,false))
+        assertEquals(listOf(joystick),h.composer.snapshot())
+        assertEquals(0,h.composer.snapshot().count { it.owner==MappingEngine.FIRE_OWNER })
+    }
+
     @Test fun applyingNewConfigurationRequiresAnEmptyAcknowledgedTransitionAndDoesNotReplayHeldState() {
         val h = Harness(MappingBindings())
         val replacement = MappingBindings(37, 39, 38, 40, 35, null)
