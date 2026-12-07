@@ -1117,7 +1117,7 @@ class NativeEditor(
                     else -> if(pendingBinding=="action") "Coloca otra acción o asigna una tecla a la última. Toca Acción para terminar." else "Coloca las acciones. Toca Acción de nuevo para terminar."
                 }
                 pendingBinding=="cameraSuspend" -> "Pulsa una tecla o un botón del mouse para suspender."
-                pendingBinding=="action" || pendingBinding=="macro" -> "Pulsa una tecla o un botón del mouse para $bindingName."
+                pendingBinding=="action" || pendingBinding=="macro" -> "Pulsa una tecla, botón del mouse o mueve la rueda para $bindingName."
                 pendingBinding!=null -> "Pulsa una tecla para $bindingName."
                 invalidWaits.isNotEmpty() || invalidIntervals.isNotEmpty() || invalidRepeatDurations.isNotEmpty() || invalidCadence.isNotEmpty() -> "Corrige el campo marcado antes de guardar."
                 else -> "" }
@@ -1239,6 +1239,15 @@ class NativeEditor(
         override fun dispatchGenericMotionEvent(event:MotionEvent):Boolean {
             trackEditorPointer(event)
             if(event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                if(event.actionMasked==MotionEvent.ACTION_SCROLL && pendingBinding in setOf("action","macro")) {
+                    val vertical=event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                    val direction=when {
+                        vertical>0f -> 32
+                        vertical<0f -> 64
+                        else -> 0
+                    }
+                    if(direction!=0) { bindMouseTrigger(requireNotNull(pendingBinding),direction);return true }
+                }
                 val button=event.actionButton
                 if(event.actionMasked==MotionEvent.ACTION_BUTTON_PRESS && button in intArrayOf(1,2,4,8,16)) {
                     when(pendingBinding) {
@@ -1552,7 +1561,9 @@ class NativeEditor(
 
         private fun macroTrigger(macro:MacroSpec):String = if(macro.triggerKind=="key") keyLabel(macro.code)
             else mouseLabel(macro.code)
-        private fun mouseLabel(code:Int):String=when(code) { 1->"M1";2->"M2";4->"M3";8->"M4";else->"M5" }
+        private fun mouseLabel(code:Int):String=when(code) {
+            1->"M1";2->"M2";4->"M3";8->"M4";16->"M5";32->"SC↑";64->"SC↓";else->"M?"
+        }
         private fun keyLabel(code:Int):String=keyLabels[code] ?: editorKeyLabel(code).also { keyLabels.put(code,it) }
         private fun circleLabel(canvas:Canvas,label:String,x:Float,y:Float,radius:Float) {
             val old=text.textSize; text.textSize=min(14*density,radius*.64f)

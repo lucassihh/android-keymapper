@@ -238,7 +238,7 @@ class EditorDraft(
 
     /** Assigns a physical mouse button to an action or macro trigger. */
     fun bindMouse(field:String,button:Int) {
-        require(button in setOf(1,2,4,8,16)) { "Botón no compatible" }
+        require(button in setOf(1,2,4,8,16,32,64)) { "Botón no compatible" }
         when(field) {
             "action" -> replaceAction(action().copy(triggerKind="mouse",code=button))
             "macro" -> replaceMacro(macro().copy(triggerKind="mouse",code=button))

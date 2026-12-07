@@ -82,6 +82,17 @@ class EditorDraftTest {
         catch(_:IllegalArgumentException) { }
     }
 
+    @Test fun sideButtonsAndWheelDirectionsCanBeAssignedAndPersisted() {
+        for(code in listOf(8,16,32,64)) {
+            val draft=EditorDraft(original(),1000,600,0)
+            draft.addAction(500f,300f)
+            draft.bindMouse("action",code)
+            val saved=draft.save()
+            assertEquals(code,saved.actions.last().code)
+            assertEquals(saved,ProfileCodec.decode(ProfileCodec.encode(saved)))
+        }
+    }
+
     @Test fun macroMarkersPointsAndWaitsEditTransactionallyWithoutMovingOtherControls() {
         val p=original();val d=EditorDraft(p,1000,600,0)
         d.addMacro(500f,300f)

@@ -32,6 +32,10 @@ data class NativeGameplayPolicy(val keys:Set<Int>,val buttons:Int) {
             for(action in prepared.cursorActions) if(action.triggerKind=="mouse") buttons=buttons and action.code.inv()
             buttons=buttons and profile.camera.suspendMouseButton.inv()
             prepared.fireCadence?.let { buttons=buttons and it.code.inv() }
+            // Back/Forward have vendor-dependent evdev aliases. Keep their edges on the
+            // canonical main-thread capture path, where physical button ownership is resolved.
+            // Scroll pseudo-buttons (32/64) are never part of the physical 5-button mask.
+            buttons = buttons and (8 or 16).inv() and 31
             return NativeGameplayPolicy(keys.toSet(),buttons)
         }
     }

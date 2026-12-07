@@ -163,7 +163,7 @@ data class SessionShortcuts(val cameraToggle: Int = 138, val stop: Int = 0, val 
 object ProfileValidator {
     private val idPattern = Regex("^[A-Za-z0-9._-]{1,80}$")
     private val packagePattern = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")
-    private val mouseButtons = setOf(1, 2, 4, 8, 16)
+    private val mouseButtons = setOf(1, 2, 4, 8, 16, 32, 64)
     private fun keyValid(code: Int) = code in 1..340
 
     /** Drafts may be unconfirmed; only the compiler can authorize a calibrated execution. */

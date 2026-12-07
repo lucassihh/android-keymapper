@@ -86,6 +86,10 @@ object SessionController {
     private val relativeSampleCount=AtomicLong()
     val relativeSamples:Long get()=relativeSampleCount.get()
     @Volatile var wheelSteps = 0f; private set
+    private var wheelRemainder = 0f
+    private val pendingWheelPulses = java.util.ArrayDeque<Int>()
+    private var wheelPulseActive = false
+    @Volatile private var wheelPulseEpoch = 0L
     @Volatile var injected = 0L; private set
     @Volatile var contacts = 0; private set
     @Volatile var syntheticProbe = "Sin ejecutar"; private set
@@ -1127,7 +1131,40 @@ object SessionController {
         if(!active || !targetConfirmed || pointerTransitionPending) return
         inputMouseCount.incrementAndGet();queue.offer(5,code=if(down)1 else 0,x=x,y=y,generation=generation)
     }
-    fun wheel(vertical: Float) { wheelSteps += vertical } // observation only, no fake binding
+    @Synchronized fun wheel(vertical: Float) {
+        if(!vertical.isFinite() || vertical==0f) return
+        wheelSteps += vertical
+        wheelRemainder += vertical
+        // Evdev high-resolution wheels can report fractions of a detent. Accumulate them
+        // until a complete step is available; positive is up, negative is down.
+        while(wheelRemainder >= 1f) {
+            wheelRemainder -= 1f
+            enqueueWheelPulse(32)
+        }
+        while(wheelRemainder <= -1f) {
+            wheelRemainder += 1f
+            enqueueWheelPulse(64)
+        }
+    }
+    private fun enqueueWheelPulse(code:Int) {
+        pendingWheelPulses.addLast(code)
+        if(wheelPulseActive) return
+        wheelPulseActive=true
+        val epoch=wheelPulseEpoch
+        worker.post { runWheelPulse(epoch) }
+    }
+    private fun runWheelPulse(epoch:Long) {
+        val code=synchronized(this) {
+            if(epoch!=wheelPulseEpoch || !active || !targetConfirmed) return
+            pendingWheelPulses.pollFirst().also { if(it==null) wheelPulseActive=false }
+        } ?: return
+        button(code,true)
+        worker.postDelayed({
+            if(epoch!=wheelPulseEpoch) return@postDelayed
+            button(code,false)
+            runWheelPulse(epoch)
+        },24L)
+    }
     fun backendDied() { pause("Backend perdido; la liberación requiere comprobarse en receptor") }
     fun consumesKey(code:Int,textMode:Boolean):Boolean {
         if(!active || !targetConfirmed) return false
@@ -1192,7 +1229,8 @@ object SessionController {
                 "pointerMode" to if(cursorMode) "cursor" else "camera","keys" to inputKeys,"relativeSamples" to relativeSamples)
             activePauseHistory=(activePauseHistory+trace).takeLast(8)
         }
-        active = false; armed = false; generation++; testRunning = false;pointerTransition.invalidate();cursorCommandPending=false
+        active = false; armed = false; generation++; testRunning = false;wheelRemainder=0f
+        wheelPulseEpoch++;pendingWheelPulses.clear();wheelPulseActive=false;pointerTransition.invalidate();cursorCommandPending=false
         starting = false; stopping = true; probeStarted = false
         val run = generation
         // STOPPED is a confirmed outcome, not the request while release is still queued.

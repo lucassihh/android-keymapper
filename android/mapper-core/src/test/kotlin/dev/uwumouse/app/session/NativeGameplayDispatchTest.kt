@@ -177,6 +177,20 @@ class NativeGameplayDispatchTest {
         assertEquals(NativeMotionDispatchGate.Dispatch.DEFERRED,gate.dispatchButtons(11,0) { _,_->fail("bypassed UI handoff");NativeMotionDispatchGate.Admission.ACCEPTED })
     }
 
+    @Test fun sideButtonsAndWheelTriggersStayOnTheSerializedMainInputPath() {
+        val original=GameProfile.create("com.dts.freefireth","Mouse extras",1920,1080,0)
+        val profile=original.copy(calibration=original.calibration.copy(confirmed=true),
+            action=original.action.copy(triggerKind="mouse",code=1),
+            additionalActions=listOf(
+                ActionSpec(.3f,.4f,triggerKind="mouse",code=8),
+                ActionSpec(.4f,.4f,triggerKind="mouse",code=16),
+                ActionSpec(.5f,.5f,triggerKind="mouse",code=32),
+                ActionSpec(.6f,.6f,triggerKind="mouse",code=64)))
+        val policy=NativeGameplayPolicy.prepare(ProfileCompiler.prepare(profile,1920,1080,0))
+        assertEquals(1,policy.buttons)
+        assertEquals(0,policy.buttons and (8 or 16 or 32 or 64))
+    }
+
     @Test fun policyAllowsOnlySimpleTapsAndDirectionsExcludingModifiersCommandsAndCadence() {
         val original=GameProfile.create("com.dts.freefireth","Ordinary controls",1920,1080,0)
         val profile=original.copy(calibration=original.calibration.copy(confirmed=true),

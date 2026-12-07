@@ -64,6 +64,22 @@ class ConfiguredMappingEngineTest {
         assertEquals(0,h.composer.snapshot().count { it.owner==MappingEngine.FIRE_OWNER })
     }
 
+    @Test fun sideMouseButtonsAndWheelDirectionsCanDriveIndependentTouchActions() {
+        val h=Harness(MappingBindings(actionKey=null,actionButton=null,touches=listOf(
+            PreparedTouch("back",300f,400f,button=8),
+            PreparedTouch("forward",400f,500f,button=16),
+            PreparedTouch("wheelUp",500f,600f,button=32),
+            PreparedTouch("wheelDown",600f,700f,button=64))))
+        for(code in listOf(8,16,32,64)) {
+            assertTrue("trigger $code should be recognized",h.engine.mouseButton(code,true))
+            assertTrue(h.composer.snapshot().any { it.owner==when(code) {
+                8->"back";16->"forward";32->"wheelUp";else->"wheelDown"
+            } })
+            assertTrue(h.engine.mouseButton(code,false))
+            assertFalse(h.composer.snapshot().any { it.owner in setOf("back","forward","wheelUp","wheelDown") })
+        }
+    }
+
     @Test fun applyingNewConfigurationRequiresAnEmptyAcknowledgedTransitionAndDoesNotReplayHeldState() {
         val h = Harness(MappingBindings())
         val replacement = MappingBindings(37, 39, 38, 40, 35, null)

@@ -16,7 +16,7 @@ object ProfileInputPolicy {
 
     fun consumesButton(profile:PreparedProfile,code:Int,cursorMode:Boolean,
                        pointerTransitionPending:Boolean):Boolean {
-        if(code !in listOf(1,2,4,8,16)) return false
+        if(code !in listOf(1,2,4,8,16,32,64)) return false
         // Own both edges of the temporary hold in every pointer mode, including its transition.
         if(profile.bindings.cameraMappingEnabled && code==profile.profile.camera.suspendMouseButton) return true
         if(cursorMode && !pointerTransitionPending)
