@@ -45,6 +45,18 @@ void touchInternalAndGamepadDevicesStayExcluded() {
     check(!relativeGamepad.mouse && !relativeGamepad.keyboard,"gamepad's relative axes do not authorize capture");
     check(!roles(3,{0x110},{},{0,1}).mouse,"absolute tablet is not a relative mouse");
 }
+void mouseSideButtonsNormalizeButtonAndKeyboardNavigationAliases() {
+    std::set<unsigned> held{0x110U,0x111U,0x112U,0x113U,0x114U};
+    auto mask=[&]{return uwu::mouseButtonMask([&](unsigned code){return held.count(code)!=0;});};
+    check(mask()==31,"standard five mouse buttons must map to M1..M5");
+    held={0x116U,0x115U};
+    check(mask()==24,"BTN_BACK/BTN_FORWARD must map to M4/M5");
+    held={158U,159U};
+    check(mask()==24,"KEY_BACK/KEY_FORWARD aliases must map to M4/M5");
+    check(uwu::mouseNavigationCode(158U) && uwu::mouseNavigationCode(159U),
+        "keyboard-style navigation aliases must be recognized");
+    check(!uwu::mouseNavigationCode(158U+2U),"unrelated key must not become a side button");
+}
 void keyboardRangesExcludeButtonsAndRetainExtendedKeys() {
     for (unsigned code:{1U,115U,0x160U,0x218U,0x230U,0x2e8U}) check(uwu::keyboardCode(code),"keyboard range missing");
     for (unsigned code:{0U,0x100U,0x110U,0x130U,0x220U,0x2c0U,0x300U}) check(!uwu::keyboardCode(code),"button must not become key");
@@ -195,6 +207,7 @@ int main() {
         relativeAndSplitButtonMiceAreRecognizedWithoutVendorNames();
         touchInternalAndGamepadDevicesStayExcluded();
         keyboardRangesExcludeButtonsAndRetainExtendedKeys();
+        mouseSideButtonsNormalizeButtonAndKeyboardNavigationAliases();
         eightKilohertzLimitedToOneHundredKeepsEveryOriginalSample();
         allSelectedRatesBoundTransportAndNeverInventPhysicalSamples();
         buttonAndKeyBarriersFlushBeforeTheEdgeWithoutWaiting();
@@ -206,7 +219,7 @@ int main() {
         leaseWatchdogRenewalSurvivesOriginalExpiryWithoutPolling();
         leaseWatchdogExpiresWithoutAReaderOrConsumer();
         leaseWatchdogAlreadyStoppedCannotLoseItsWakeup();
-        std::cout << "{\"tests\":16,\"failures\":0}\n";
+        std::cout << "{\"tests\":17,\"failures\":0}\n";
         return 0;
     } catch(const std::exception& error) {
         std::cerr << "Native capture policy failure: " << error.what() << '\n';return 1;

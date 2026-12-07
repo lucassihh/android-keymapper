@@ -17,6 +17,19 @@ inline bool keyboardCode(unsigned code) {
         (code >= 0x2e8 && code <= 0x2ff);
 }
 
+/** Linux HID navigation codes sometimes used by mouse side buttons instead of BTN_BACK/BTN_FORWARD. */
+inline bool mouseNavigationCode(unsigned code) {
+    return code == 158U || code == 159U; // KEY_BACK / KEY_FORWARD
+}
+
+/** Normalize standard mouse-button codes and keyboard-style navigation aliases to M1..M5. */
+template<class Held>
+inline int mouseButtonMask(const Held& held) {
+    return (held(0x110U) ? 1 : 0) | (held(0x111U) ? 2 : 0) | (held(0x112U) ? 4 : 0) |
+        ((held(0x113U) || held(0x116U) || held(158U)) ? 8 : 0) |
+        ((held(0x114U) || held(0x115U) || held(159U)) ? 16 : 0);
+}
+
 inline bool powerOnlyCode(unsigned code) {
     return code == 116 || code == 142 || code == 143 || code == 205 || code == 408;
 }

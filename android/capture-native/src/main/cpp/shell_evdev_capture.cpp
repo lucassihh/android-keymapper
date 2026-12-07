@@ -86,9 +86,7 @@ std::string quote(const std::string& value) {
     return result+'"';
 }
 int buttons(const KeyBits& held) {
-    return (bit(held,BTN_LEFT)?1:0) | (bit(held,BTN_RIGHT)?2:0) | (bit(held,BTN_MIDDLE)?4:0) |
-        ((bit(held,BTN_SIDE)||bit(held,BTN_BACK))?8:0) |
-        ((bit(held,BTN_EXTRA)||bit(held,BTN_FORWARD))?16:0);
+    return uwu::mouseButtonMask([&](unsigned code){return bit(held,code);});
 }
 bool anyHeld(const KeyBits& held) {
     return std::any_of(held.begin(),held.end(),[](unsigned long value){ return value!=0; });
@@ -407,8 +405,12 @@ struct Capture : std::enable_shared_from_this<Capture> {
         if (input.type==EV_KEY) {
             if (input.value<0 || input.value>2 || input.code>=KEY_CNT) { stop("invalid_input_key_state"); return false; }
             keyBit(device.held,input.code,input.value!=0);
-            if (device.mouse && input.code>=BTN_LEFT && input.code<=BTN_TASK) device.mouseDirty=true;
-            if (device.keyboard && uwu::keyboardCode(input.code)) {
+            const bool mouseNavigation=device.mouse && uwu::mouseNavigationCode(input.code);
+            if (device.mouse && ((input.code>=BTN_LEFT && input.code<=BTN_TASK) || mouseNavigation))
+                device.mouseDirty=true;
+            // Some HID mouse interfaces report their side buttons as KEY_BACK/KEY_FORWARD.
+            // Normalize those as M4/M5 instead of forwarding them as browser-navigation keys.
+            if (device.keyboard && uwu::keyboardCode(input.code) && !mouseNavigation) {
                 if (device.pending.size()>=128) { stop("input_key_frame_overflow"); return false; }
                 device.pending.push_back({input.code,input.value,time});
             }

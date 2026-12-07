@@ -4,6 +4,7 @@
 - Mantém M3 e encaminha M4/M5 pela trilha serializada principal para preservar as bordas físicas de Back/Forward.
 - Adiciona Scroll Up/Scroll Down como gatilhos de ações e macros; passos de roda de alta resolução são acumulados e convertidos em pulsos curtos DOWN/UP.
 - O editor captura a rolagem vertical ao atribuir um gatilho e identifica os novos gatilhos nos marcadores.
+- Normaliza `KEY_BACK`/`KEY_FORWARD` reportados por algumas interfaces HID como M4/M5, evitando encaminhá-los como teclas de navegação durante a captura do mouse.
 
 # Changlogs UwU Mouse
 
