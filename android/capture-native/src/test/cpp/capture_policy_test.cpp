@@ -57,6 +57,17 @@ void mouseSideButtonsNormalizeButtonAndKeyboardNavigationAliases() {
         "keyboard-style navigation aliases must be recognized");
     check(!uwu::mouseNavigationCode(158U+2U),"unrelated key must not become a side button");
 }
+void keyboardStyleSideButtonsCanBeAssociatedWithTheirMouseInterface() {
+    check(uwu::samePhysicalDevice("/usb-0000:00:14.0-3/input0","",
+        "/usb-0000:00:14.0-3/input1",""),
+        "separate evdev interfaces of one USB device must be associated");
+    check(uwu::samePhysicalDevice("/usb-a/input0","serial-123",
+        "/bluetooth-b/input0","serial-123"),
+        "matching HID unique IDs must associate interfaces");
+    check(!uwu::samePhysicalDevice("/usb-a/input0","serial-a",
+        "/usb-b/input1","serial-b"),
+        "unrelated keyboard must not be treated as a mouse side-button source");
+}
 void keyboardRangesExcludeButtonsAndRetainExtendedKeys() {
     for (unsigned code:{1U,115U,0x160U,0x218U,0x230U,0x2e8U}) check(uwu::keyboardCode(code),"keyboard range missing");
     for (unsigned code:{0U,0x100U,0x110U,0x130U,0x220U,0x2c0U,0x300U}) check(!uwu::keyboardCode(code),"button must not become key");
@@ -208,6 +219,7 @@ int main() {
         touchInternalAndGamepadDevicesStayExcluded();
         keyboardRangesExcludeButtonsAndRetainExtendedKeys();
         mouseSideButtonsNormalizeButtonAndKeyboardNavigationAliases();
+        keyboardStyleSideButtonsCanBeAssociatedWithTheirMouseInterface();
         eightKilohertzLimitedToOneHundredKeepsEveryOriginalSample();
         allSelectedRatesBoundTransportAndNeverInventPhysicalSamples();
         buttonAndKeyBarriersFlushBeforeTheEdgeWithoutWaiting();
@@ -219,7 +231,7 @@ int main() {
         leaseWatchdogRenewalSurvivesOriginalExpiryWithoutPolling();
         leaseWatchdogExpiresWithoutAReaderOrConsumer();
         leaseWatchdogAlreadyStoppedCannotLoseItsWakeup();
-        std::cout << "{\"tests\":17,\"failures\":0}\n";
+        std::cout << "{\"tests\":18,\"failures\":0}\n";
         return 0;
     } catch(const std::exception& error) {
         std::cerr << "Native capture policy failure: " << error.what() << '\n';return 1;

@@ -243,6 +243,19 @@ struct Capture : std::enable_shared_from_this<Capture> {
         if (env && receiver) env->DeleteGlobalRef(receiver);
         if (attached) vm->DetachCurrentThread();
     }
+    bool isMouseNavigationSource(size_t slot) const {
+        const auto& source=devices[slot];
+        if (source.mouse) return true;
+        if (!allowMouse) return false;
+        // Some composite mice expose pointer motion and BACK/FORWARD on separate
+        // evdev interfaces. Accept the keyboard-style aliases only when that
+        // interface belongs to the same physical device as a selected mouse node.
+        for (const auto& candidate:devices) {
+            if (candidate.mouse && uwu::samePhysicalDevice(source.physicalId,source.uniqueId,
+                    candidate.physicalId,candidate.uniqueId)) return true;
+        }
+        return false;
+    }
     void releaseGrabs() {
         std::lock_guard<std::mutex> lock(ioMutex);
         for (auto& device: devices) if (device.fd>=0 && device.grabbed) {
@@ -405,8 +418,8 @@ struct Capture : std::enable_shared_from_this<Capture> {
         if (input.type==EV_KEY) {
             if (input.value<0 || input.value>2 || input.code>=KEY_CNT) { stop("invalid_input_key_state"); return false; }
             keyBit(device.held,input.code,input.value!=0);
-            const bool mouseNavigation=device.mouse && uwu::mouseNavigationCode(input.code);
-            if (device.mouse && ((input.code>=BTN_LEFT && input.code<=BTN_TASK) || mouseNavigation))
+            const bool mouseNavigation=uwu::mouseNavigationCode(input.code) && isMouseNavigationSource(slot);
+            if ((device.mouse && input.code>=BTN_LEFT && input.code<=BTN_TASK) || mouseNavigation)
                 device.mouseDirty=true;
             // Some HID mouse interfaces report their side buttons as KEY_BACK/KEY_FORWARD.
             // Normalize those as M4/M5 instead of forwarding them as browser-navigation keys.

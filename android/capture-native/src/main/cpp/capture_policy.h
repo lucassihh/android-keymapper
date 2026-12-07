@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 
 namespace uwu {
 
@@ -20,6 +21,23 @@ inline bool keyboardCode(unsigned code) {
 /** Linux HID navigation codes sometimes used by mouse side buttons instead of BTN_BACK/BTN_FORWARD. */
 inline bool mouseNavigationCode(unsigned code) {
     return code == 158U || code == 159U; // KEY_BACK / KEY_FORWARD
+}
+
+/** EVIOCGPHYS commonly appends /inputN to each interface of one composite USB device. */
+inline std::string physicalDeviceParent(const std::string& physicalId) {
+    const auto marker=physicalId.rfind("/input");
+    if (marker==std::string::npos || marker+6>=physicalId.size()) return physicalId;
+    for (size_t index=marker+6;index<physicalId.size();++index)
+        if (physicalId[index]<'0' || physicalId[index]>'9') return physicalId;
+    return physicalId.substr(0,marker);
+}
+
+/** Match separate evdev interfaces belonging to the same physical HID device. */
+inline bool samePhysicalDevice(const std::string& physicalA,const std::string& uniqueA,
+                               const std::string& physicalB,const std::string& uniqueB) {
+    if (!uniqueA.empty() && uniqueA==uniqueB) return true;
+    if (physicalA.empty() || physicalB.empty()) return false;
+    return physicalDeviceParent(physicalA)==physicalDeviceParent(physicalB);
 }
 
 /** Normalize standard mouse-button codes and keyboard-style navigation aliases to M1..M5. */
