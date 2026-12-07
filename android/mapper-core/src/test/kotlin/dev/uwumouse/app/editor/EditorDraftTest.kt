@@ -60,18 +60,25 @@ class EditorDraftTest {
     }
 
     @Test fun middleMouseButtonCanBeAssignedToActionsAndMacrosAndSurvivesProfileCodec() {
-        val d=EditorDraft(original(),1000,600,0)
-        d.addAction(500f,300f)
-        d.bindMouse("action",4)
-        d.addMacro(600f,350f)
-        d.bindMouse("macro",4)
-        val saved=d.save()
-        assertEquals("mouse",saved.actions.last().triggerKind)
-        assertEquals(4,saved.actions.last().code)
-        assertEquals("mouse",saved.macros.single().triggerKind)
-        assertEquals(4,saved.macros.single().code)
-        assertEquals(saved,ProfileCodec.decode(ProfileCodec.encode(saved)))
-        try { d.bindMouse("action",3);fail("Unsupported mouse button must be rejected") }
+        // A physical trigger is exclusive: validate M3 independently for each control type
+        // instead of assigning the same M3 input to an action and a macro in one profile.
+        val actionDraft=EditorDraft(original(),1000,600,0)
+        actionDraft.addAction(500f,300f)
+        actionDraft.bindMouse("action",4)
+        val actionProfile=actionDraft.save()
+        assertEquals("mouse",actionProfile.actions.last().triggerKind)
+        assertEquals(4,actionProfile.actions.last().code)
+        assertEquals(actionProfile,ProfileCodec.decode(ProfileCodec.encode(actionProfile)))
+
+        val macroDraft=EditorDraft(original(),1000,600,0)
+        macroDraft.addMacro(600f,350f)
+        macroDraft.bindMouse("macro",4)
+        val macroProfile=macroDraft.save()
+        assertEquals("mouse",macroProfile.macros.single().triggerKind)
+        assertEquals(4,macroProfile.macros.single().code)
+        assertEquals(macroProfile,ProfileCodec.decode(ProfileCodec.encode(macroProfile)))
+
+        try { actionDraft.bindMouse("action",3);fail("Unsupported mouse button must be rejected") }
         catch(_:IllegalArgumentException) { }
     }
 
