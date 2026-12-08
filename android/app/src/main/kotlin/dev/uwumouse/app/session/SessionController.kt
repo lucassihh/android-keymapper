@@ -11,11 +11,17 @@ import dev.uwumouse.app.backend.recovery.RecoveryNoticeGate
 import dev.uwumouse.app.profile.*
 
 /**
- * Native gameplay key UPs are owned by the exact session that admitted their DOWN.
- * Camera mode and pointer epoch are intentionally absent: temporary cursor handoff
- * must not strand a held WASD/action contact. Session replacement and shutdown still
- * reject the old tail.
+ * Native gameplay key edges belong to the session that admitted them, not to the
+ * camera pointer epoch. Camera suspension must not discard a new WASD DOWN or strand
+ * an already-owned UP; session replacement and shutdown still reject stale edges.
  */
+internal fun admitsNativeGameplayKeyDown(
+    routeGeneration:Long,
+    currentGeneration:Long,
+    active:Boolean,
+    targetConfirmed:Boolean
+):Boolean = routeGeneration==currentGeneration && active && targetConfirmed
+
 internal fun admitsNativeGameplayKeyRelease(
     routeGeneration:Long,
     currentGeneration:Long,
@@ -202,7 +208,10 @@ object SessionController {
                         cursorActionRunner?.input("key",code,x!=0f)==true -> publishActionState()
                         repeatRunner?.input("key",code,x!=0f,canStart)==true -> publishActionState()
                         macroRunner?.input("key",code,x!=0f,canStart)==true -> publishMacroState()
-                        canStart || x==0f -> engine?.key(code,x!=0f)
+                        // The input queue is FIFO: a key pressed during a pointer handoff
+                        // is applied after the already-enqueued handoff command. Preserve the
+                        // separate guard used while a cursor action itself is still pending.
+                        canStart || x==0f || pointerTransition.pending -> engine?.key(code,x!=0f)
                     }
                 }
                 2 -> {
@@ -1006,7 +1015,8 @@ object SessionController {
             if(!down && code in (runtimeProfile?.bindings?.macroKeys ?: emptySet())) {
                 queue.offer(1,code,0f,generation=generation);return
             }
-            if(pointerTransitionPending && down) return
+            // Do not discard a mapped DOWN during a camera/pointer handoff. The handoff
+            // command is already in this FIFO queue, so the new key is applied afterwards.
             if(runtimeProfile?.bindings?.handlesKey(code)==true) queue.offer(1,code,if(down)1f else 0f,generation=generation)
             return
         }
@@ -1100,12 +1110,12 @@ object SessionController {
     fun tryNativeGameplayKey(route:NativeMotionDispatchGate.Route,code:Int,down:Boolean):NativeMotionDispatchGate.Admission {
         if(code !in route.gameplay.keys) return NativeMotionDispatchGate.Admission.STALE
 
-        // A DOWN is new gameplay input and must still pass the complete camera/epoch gate.
-        // An UP is different: NativeMotionDispatchGate only sends it for a key whose DOWN
-        // it already owns. Requiring camera=true or the old pointer epoch here strands that
-        // mapped contact when the hold-to-cursor transition invalidates the camera route.
-        // Keep the session identity/liveness checks so an old UP can never enter a new run.
-        val admitted=if(down) admitsNativeGameplay(route) else
+        // Keyboard mappings are independent of the camera pointer. The route's generation
+        // and immutable key policy establish ownership; requiring camera=true or a current
+        // pointer epoch would drop WASD pressed during/after a temporary camera suspension.
+        // The queue preserves ordering with the already-enqueued pointer handoff command.
+        // UP uses the same session-liveness check and is only submitted for an owned DOWN.
+        val admitted=if(down) admitsNativeGameplayKeyDown(route.generation,generation,active,targetConfirmed) else
             admitsNativeGameplayKeyRelease(route.generation,generation,active,targetConfirmed)
         if(!admitted) return NativeMotionDispatchGate.Admission.STALE
 
