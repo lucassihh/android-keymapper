@@ -10,6 +10,19 @@ import dev.uwumouse.app.engine.*
 import dev.uwumouse.app.backend.recovery.RecoveryNoticeGate
 import dev.uwumouse.app.profile.*
 
+/**
+ * Native gameplay key UPs are owned by the exact session that admitted their DOWN.
+ * Camera mode and pointer epoch are intentionally absent: temporary cursor handoff
+ * must not strand a held WASD/action contact. Session replacement and shutdown still
+ * reject the old tail.
+ */
+internal fun admitsNativeGameplayKeyRelease(
+    routeGeneration:Long,
+    currentGeneration:Long,
+    active:Boolean,
+    targetConfirmed:Boolean
+):Boolean = routeGeneration==currentGeneration && active && targetConfirmed
+
 object SessionController {
     private val runtimeBinding = SessionRuntimeBinding()
     private val environment: SessionEnvironment get() = runtimeBinding.ports.environment
@@ -1085,7 +1098,17 @@ object SessionController {
             runtimeProfile?.bindings?.uwuCameraPolicy!=null && pointerTransition.admitsMotion(route.pointerEpoch)
 
     fun tryNativeGameplayKey(route:NativeMotionDispatchGate.Route,code:Int,down:Boolean):NativeMotionDispatchGate.Admission {
-        if(code !in route.gameplay.keys || !admitsNativeGameplay(route)) return NativeMotionDispatchGate.Admission.STALE
+        if(code !in route.gameplay.keys) return NativeMotionDispatchGate.Admission.STALE
+
+        // A DOWN is new gameplay input and must still pass the complete camera/epoch gate.
+        // An UP is different: NativeMotionDispatchGate only sends it for a key whose DOWN
+        // it already owns. Requiring camera=true or the old pointer epoch here strands that
+        // mapped contact when the hold-to-cursor transition invalidates the camera route.
+        // Keep the session identity/liveness checks so an old UP can never enter a new run.
+        val admitted=if(down) admitsNativeGameplay(route) else
+            admitsNativeGameplayKeyRelease(route.generation,generation,active,targetConfirmed)
+        if(!admitted) return NativeMotionDispatchGate.Admission.STALE
+
         inputKeyCount.incrementAndGet()
         return if(queue.offerNative(1,code,if(down) 1f else 0f,generation=route.generation))
             NativeMotionDispatchGate.Admission.ACCEPTED else NativeMotionDispatchGate.Admission.OVERFLOW
