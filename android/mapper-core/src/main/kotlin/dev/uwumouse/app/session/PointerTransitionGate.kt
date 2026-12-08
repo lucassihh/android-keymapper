@@ -8,6 +8,9 @@ class PointerTransitionGate {
         private set
     @Volatile var temporaryCursorHeld=false
         private set
+    /** Temporary cursor override remains active until the return-to-camera handoff is ACKed. */
+    val temporaryCursorOverride:Boolean @Synchronized get() = enabled && !baseCursor &&
+        (temporaryCursorHeld || appliedCursor)
     private var ticket=0
     private var enabled=false
     private var appliedCursor=false

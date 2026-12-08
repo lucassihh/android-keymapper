@@ -30,6 +30,19 @@ class PointerTransitionGateTest {
         assertEquals(false,gate.requestedCursor(leave));assertNull(gate.acknowledge(leave,false))
         assertFalse(gate.pending);assertFalse(gate.baseCursor)
     }
+    @Test fun temporaryCursorOverrideRemainsVisibleUntilReturnHandoffIsAcknowledged() {
+        val gate=PointerTransitionGate();gate.begin(false)
+        val enter=gate.hold(true)!!
+        assertTrue(gate.temporaryCursorOverride)
+        gate.acknowledge(enter,true)
+        assertTrue(gate.temporaryCursorOverride)
+        val leave=gate.hold(false)!!
+        // The physical hold is already released, but the effective cursor is still active
+        // until the worker applies and acknowledges the return-to-camera transition.
+        assertTrue(gate.temporaryCursorOverride)
+        gate.acknowledge(leave,false)
+        assertFalse(gate.temporaryCursorOverride)
+    }
     @Test fun holdingInPersistentCursorNeverForcesControlOnRelease() {
         val gate=PointerTransitionGate();gate.begin(true)
         assertNull(gate.hold(true));assertTrue(gate.temporaryCursorHeld)

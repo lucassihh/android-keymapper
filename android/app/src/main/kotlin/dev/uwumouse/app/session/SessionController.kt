@@ -156,6 +156,9 @@ object SessionController {
     val pointerTransitionPending:Boolean get()=pointerTransition.pending || cursorCommandPending
     @Volatile private var startInCursor=false
     val cursorMode:Boolean get()=active && runtimeProfile!=null && !camera
+    /** True only for the temporary hold-to-cursor override, not a persistent cursor mode. */
+    val temporaryCameraSuspended:Boolean get()=active && runtimeProfile!=null && !camera &&
+        pointerTransition.temporaryCursorOverride
     val mouseCaptureRateHz:Int get()=runtimeProfile?.profile?.camera?.updateRateHz ?: 0
     val profileSession:Boolean get()=runtimeProfile!=null
     private val queueWait = RollingLatencySamples(2048)
@@ -1222,7 +1225,7 @@ object SessionController {
     fun consumesKey(code:Int,textMode:Boolean):Boolean {
         if(!active || !targetConfirmed) return false
         val p=runtimeProfile ?: return SessionKeys.consumes(code)
-        return ProfileInputPolicy.consumesKey(p,code,textMode)
+        return ProfileInputPolicy.consumesKey(p,code,textMode,temporaryCameraSuspended)
     }
     fun consumesButton(code:Int):Boolean {
         if(!active || !targetConfirmed) return false

@@ -36,6 +36,20 @@ class ProfileInputPolicyTest {
         }
     }
 
+    @Test fun temporaryCameraSuspensionKeepsMappedGameplayKeysActiveEvenIfCursorTextModeWasEnabled() {
+        val profile = profile()
+        val gameKeys = listOf(profile.profile.joystick.upKey, profile.profile.joystick.leftKey,
+            profile.profile.action.code, 61)
+        for (gameKey in gameKeys) {
+            assertFalse(ProfileInputPolicy.consumesKey(profile, gameKey, textMode = true))
+            assertTrue(ProfileInputPolicy.consumesKey(profile, gameKey, textMode = true,
+                temporaryCameraSuspended = true))
+        }
+        // The exception applies only to mapped game controls, not arbitrary text keys.
+        assertFalse(ProfileInputPolicy.consumesKey(profile, 44, textMode = true,
+            temporaryCameraSuspended = true))
+    }
+
     @Test fun disabledCameraDoesNotOwnItsToggleOrHoldKey() {
         val profile = profile(cameraEnabled = false)
         for (textMode in listOf(false, true)) for (code in listOf(138, 140)) {
