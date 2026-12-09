@@ -157,7 +157,11 @@ object SessionController {
     @Volatile private var startInCursor=false
     val cursorMode:Boolean get()=active && runtimeProfile!=null && !camera
     /** True only for the temporary hold-to-cursor override, not a persistent cursor mode. */
-    val temporaryCameraSuspended:Boolean get()=active && runtimeProfile!=null && !camera &&
+    // Keep mapped keys admitted for the entire temporary handoff, including the
+    // return-to-camera interval before its ACK. `camera` is updated by the worker
+    // before the pointer transition is acknowledged, so it is not a reliable
+    // indicator of whether the temporary cursor override still owns the input.
+    val temporaryCameraSuspended:Boolean get()=active && runtimeProfile!=null &&
         pointerTransition.temporaryCursorOverride
     val mouseCaptureRateHz:Int get()=runtimeProfile?.profile?.camera?.updateRateHz ?: 0
     val profileSession:Boolean get()=runtimeProfile!=null

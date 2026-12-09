@@ -5,15 +5,10 @@
 Mapeador de teclado/mouse físicos para controles por toque no **Android 14 e versões posteriores**.
 O aplicativo é executado localmente no dispositivo, com interface desenvolvida em Flutter e mapeamento nativo em Kotlin/C++.
 
-## Leia a Documentação 
+## Leia antes 
 
-[README do Projeto](README.md)
-[Documentação](docs/README.md)
-[Arquitetura do Projeto](docs/ARCHITECTURE.md)
+Leia o arquivo `ARCHITECTURE.md` ele contém informações sobre a arquitetura do projeto.
+O arquivo `android.zip` contém a pasta `android` com os principais arquivos do projeto.
 
-## Objetivo
-
-1. 
-Identificar o seguinte erro, quando faz uma ação nas bordas laterais da tela o evento de mapeamento para
-Identificar algum limite de bordas que pode está causando esse erro
-
+Leia toda a lógica e vamos fazer a seguinte correção, a função suspender camera não deve parar outros comandos,
+Por exemplo se eu tiver usando o wasd e suspender a câmera, o wasd não deve ser interrompido, atualmente a função de suspensão de camera para outras teclas.
