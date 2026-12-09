@@ -462,6 +462,7 @@ double _number(Map<Object?, Object?> wire, String key) {
   return value.toDouble();
 }
 
+// Keyboard keys (Translated)
 String keyLabel(int code) {
   if (code >= 29 && code <= 54) return String.fromCharCode(65 + code - 29);
   if (code >= 131 && code <= 142) return 'F${code - 130}';
@@ -471,21 +472,22 @@ String keyLabel(int code) {
     21 => '←',
     22 => '→',
     57 || 58 => 'Alt',
-    59 || 60 => 'Mayús',
+    59 || 60 => 'Shift',
     61 => 'Tab',
-    62 => 'Espacio',
-    66 => 'Intro',
+    62 => 'Space',
+    66 => 'Enter',
     111 => 'Esc',
     113 || 114 => 'Ctrl',
-    _ => 'Tecla $code',
+    _ => 'Key $code',
   };
 }
 
+// Mouse Buttons (Translated)
 String mouseButtonLabel(int code) => switch (code) {
-  1 => 'Clic izquierdo',
-  2 => 'Clic derecho',
-  4 => 'Clic central',
-  8 => 'Botón atrás',
-  16 => 'Botón adelante',
-  _ => 'Botón $code',
+  1 => 'Left Click',
+  2 => 'Right Click',
+  4 => 'Middle Click',
+  8 => 'Back Button',
+  16 => 'Forward Button',
+  _ => 'Button $code',
 };

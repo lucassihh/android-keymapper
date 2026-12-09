@@ -1610,7 +1610,7 @@ class NativeEditor(
         private fun macroTrigger(macro:MacroSpec):String = if(macro.triggerKind=="key") keyLabel(macro.code)
             else mouseLabel(macro.code)
         private fun mouseLabel(code:Int):String=when(code) {
-            1->"M1";2->"M2";4->"M3";8->"M4";16->"M5";32->"SC↑";64->"SC↓";else->"M?"
+            1->"M-Left";2->"M-Right";4->"M-Middle";8->"M-Back";16->"M-Forward";32->"Scroll-Up";64->"Scroll-Down";else->"M?"
         }
         private fun keyLabel(code:Int):String=keyLabels[code] ?: editorKeyLabel(code).also { keyLabels.put(code,it) }
         private fun circleLabel(canvas:Canvas,label:String,x:Float,y:Float,radius:Float) {

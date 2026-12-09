@@ -18,6 +18,15 @@
 - [] - Translate Settings Screen / Connection
 - [] - Translate Settings Screen / Cursor Style
 - [] - Translate Keymapper Editor
+
 - [] - Translate Keymapper Buttons
+   - [x] Keymapper Buttons: `android-keymapper/lib/application/models/game_models.dart`
+   - [x] Mouse Buttons: `android-keymapper/lib/application/models/game_models.dart`
+
 
 ## Documentation translate
+
+- [x] Translate `/docs/ACTIVATE_ADB.md`
+- [x] Translate `/docs/ARCHITECTURE.md`
+- [x] Translate `/docs/ANDROID_COMPATIBILITY.md`
+- [x] Translate `/docs/CI_ANDROID.md`
