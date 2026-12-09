@@ -795,8 +795,8 @@ class ControllerBubble(
     }
     private fun profileKeyLabel(code:Int):String=when(code) {
         0 -> "Asignar"
-        KeyEvent.KEYCODE_SPACE -> "Espacio"
-        KeyEvent.KEYCODE_SHIFT_LEFT,KeyEvent.KEYCODE_SHIFT_RIGHT -> "Mayús"
+        KeyEvent.KEYCODE_SPACE -> "Space"
+        KeyEvent.KEYCODE_SHIFT_LEFT,KeyEvent.KEYCODE_SHIFT_RIGHT -> "Shift"
         KeyEvent.KEYCODE_CTRL_LEFT,KeyEvent.KEYCODE_CTRL_RIGHT -> "Ctrl"
         KeyEvent.KEYCODE_ALT_LEFT,KeyEvent.KEYCODE_ALT_RIGHT -> "Alt"
         else -> KeyEvent.keyCodeToString(code).removePrefix("KEYCODE_")
