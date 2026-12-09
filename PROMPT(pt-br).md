@@ -10,4 +10,6 @@ O aplicativo é executado localmente no dispositivo, com interface desenvolvida 
 O arquivo `android-keymapper.zip` contém todos os arquivos do projeto.
 Leia o arquivo `docs/ARCHITECTURE.md` ele contém informações sobre a arquitetura do projeto.
 
-Procure no projeto onde está os nomes das teclas, comandos, para que eu possa traduzir sem risco de quebrar o app
+Vamos corrijir o seguinte problema
+
+Atualmente tem um limite de 24 ações de mapeamentos que é possivel colocar, analise o projeto e vamos tirar esse limite
