@@ -520,21 +520,21 @@ class ControllerBubble(
             val enabled=when(name) { "Mapear"->editEnabled;mode->keyboardModeAvailable;else->true }
             val entry=tile(if(name==mode) "$name\n${if(keyboardModeEnabled) "Activado" else "Desactivado"}" else name,icon) {
                 when(name) {
-                    "Mapper" -> if(editEnabled) { closeMenu(); onEdit() }
+                    "Mapear" -> if(editEnabled) { closeMenu(); onEdit() }
                     mode -> if(keyboardModeAvailable) onKeyboard()
-                    "Profiles" -> {
+                    "Perfiles" -> {
                         systemObserver?.close();systemObserver=null
                         val changed=menuDetailPage!=name;menuDetailPage=name;profilePanel()
                         if(changed) animateDetail(detail)
                         onVisualSettingsChanged()
                     }
-                    "Settings" -> {
+                    "Ajustes" -> {
                         systemObserver?.close();systemObserver=null
                         val changed=menuDetailPage!=name;menuDetailPage=name;appearancePanel()
                         if(changed) animateDetail(detail)
                         onVisualSettingsChanged()
                     }
-                    "System" -> {
+                    "Sistema" -> {
                         val changed=menuDetailPage!=name;menuDetailPage=name
                         if(changed) { systemPanel();animateDetail(detail) }
                         onVisualSettingsChanged()
@@ -675,7 +675,7 @@ class ControllerBubble(
     private fun saveStyle() {
         if (!settings.save(style)) {
             style = settings.value; applyBubble()
-            Toast.makeText(overlayContext, "Cannot save the settings", Toast.LENGTH_SHORT).show()
+            Toast.makeText(overlayContext, "No se pudieron guardar los ajustes", Toast.LENGTH_SHORT).show()
         }
         onVisualSettingsChanged()
     }
@@ -790,20 +790,17 @@ class ControllerBubble(
         }
         try {
             onProfileKey(id,code);pendingProfileKeyId=null;profileError=null
-        } catch(e:Exception) { profileError=e.message ?: "Key not available" }
+        } catch(e:Exception) { profileError=e.message ?: "Tecla no disponible" }
         renderProfiles?.invoke();return true
     }
-
-    // Set Key
     private fun profileKeyLabel(code:Int):String=when(code) {
-        0 -> "Set key"
-        KeyEvent.KEYCODE_SPACE -> "Space"
-        KeyEvent.KEYCODE_SHIFT_LEFT,KeyEvent.KEYCODE_SHIFT_RIGHT -> "Shift"
+        0 -> "Asignar"
+        KeyEvent.KEYCODE_SPACE -> "Espacio"
+        KeyEvent.KEYCODE_SHIFT_LEFT,KeyEvent.KEYCODE_SHIFT_RIGHT -> "Mayús"
         KeyEvent.KEYCODE_CTRL_LEFT,KeyEvent.KEYCODE_CTRL_RIGHT -> "Ctrl"
         KeyEvent.KEYCODE_ALT_LEFT,KeyEvent.KEYCODE_ALT_RIGHT -> "Alt"
         else -> KeyEvent.keyCodeToString(code).removePrefix("KEYCODE_")
     }
-    
     fun closeMenu() {
         systemObserver?.close();systemObserver=null
         pendingProfileKeyId=null;pendingProfileDeleteId=null;profileError=null;renderProfiles=null;menuStatus=null;refreshKeyboardTile=null
