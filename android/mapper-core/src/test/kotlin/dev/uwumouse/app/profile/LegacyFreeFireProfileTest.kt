@@ -6,7 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class LegacyFreeFireProfileTest {
-    @Test fun importsProfilesWithRetiredCameraSettingAndPreservesTheirSensitivity() {
+    @Test fun importsLegacyFreeFireOptimizationValuesAndPreservesCameraSensitivity() {
         val original = GameProfile.create("com.dts.freefireth", "Camera", 2560, 1440, 1).let {
             it.copy(camera = it.camera.copy(sensitivityX = .45f, sensitivityY = 1.35f))
         }
@@ -18,8 +18,10 @@ class LegacyFreeFireProfileTest {
         for (priorValue in listOf(false, true)) {
             camera.put(legacyField, priorValue)
             val imported = ProfileCodec.decodeDocument(wire.toString())
-            assertEquals(document, imported)
-            assertFalse(ProfileCodec.toJson(imported.profiles.single()).getJSONObject("camera").has(legacyField))
+            assertEquals(document.profiles.single().camera.copy(enhancedFreeFireOptimization=priorValue),
+                imported.profiles.single().camera)
+            assertEquals(priorValue,ProfileCodec.toJson(imported.profiles.single())
+                .getJSONObject("camera").getBoolean(legacyField))
         }
     }
 }

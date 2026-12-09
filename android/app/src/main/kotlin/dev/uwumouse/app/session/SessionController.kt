@@ -280,12 +280,15 @@ object SessionController {
                 4 -> {
                     val requestedCursor=pointerTransition.requestedCursor(code) ?: return@InputQueue
                     precisionAimFilter.reset()
-                    fireCadenceRunner?.cancel()
-                    macroRunner?.cancel(releaseContact=true);publishMacroState()
-                    repeatRunner?.cancel(releaseContact=true);publishActionState()
                     camera = !requestedCursor
                     if(runtimeProfile!=null) {
-                        if(camera) engine?.leaveCursorMode() else engine?.enterCursorMode()
+                        // The normal camera toggle is persistent, but its pointer
+                        // handoff must be non-destructive just like hold-to-suspend:
+                        // only CAMERA_OWNER/CURSOR_OWNER may change. Keep WASD,
+                        // mapped buttons, macros and other active contacts alive.
+                        val ok=if(camera) engine?.leaveCursorModePreservingControls()==true
+                            else engine?.enterCursorModePreservingControls()==true
+                        if(!ok) { if(active) pause("No se pudo cambiar el modo de cámara");return@InputQueue }
                         state=if(camera) "Juego activo" else "Cursor del juego activo"
                     } else {
                         if (!camera) engine?.mouseButton(MappingEngine.LEFT_BUTTON, false)

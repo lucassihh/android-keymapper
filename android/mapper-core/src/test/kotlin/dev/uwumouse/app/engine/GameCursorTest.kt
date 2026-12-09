@@ -75,6 +75,40 @@ class GameCursorTest {
         assertTrue(h.composer.snapshot().any { it.owner==MappingEngine.CAMERA_OWNER })
     }
 
+    @Test fun persistentCameraTogglePreservesMappedContactsLikeTemporarySuspension() {
+        val h=Harness()
+        h.engine.key(MappingEngine.W,true)
+        h.engine.key(MappingEngine.SPACE,true)
+        h.engine.setCameraEnabled(true)
+        assertTrue(h.engine.relativeMouse(5f,2f))
+        val before=h.composer.snapshot().associateBy { it.owner }
+        val joystick=before[MappingEngine.JOYSTICK_OWNER]!!
+        val action=before[MappingEngine.ACTION_OWNER]!!
+
+        // This is the same preserving handoff used by the persistent camera
+        // toggle in SessionController (not the destructive full mode change).
+        assertTrue(h.engine.enterCursorModePreservingControls())
+        val suspended=h.composer.snapshot().associateBy { it.owner }
+        assertFalse(suspended.containsKey(MappingEngine.CAMERA_OWNER))
+        assertEquals(joystick,suspended[MappingEngine.JOYSTICK_OWNER])
+        assertEquals(action,suspended[MappingEngine.ACTION_OWNER])
+
+        assertTrue(h.engine.leaveCursorModePreservingControls())
+        // The preserving handoff re-enables the camera immediately, but its
+        // contact is recreated only after the next physical mouse sample.
+        assertTrue(h.engine.relativeMouse(1f,0f))
+        val resumed=h.composer.snapshot().associateBy { it.owner }
+        assertEquals(joystick,resumed[MappingEngine.JOYSTICK_OWNER])
+        assertEquals(action,resumed[MappingEngine.ACTION_OWNER])
+        assertTrue(resumed.containsKey(MappingEngine.CAMERA_OWNER))
+        assertTrue(h.engine.cameraEnabled)
+        assertFalse(h.engine.cursorEnabled)
+
+        assertTrue(h.engine.key(MappingEngine.W,false))
+        assertTrue(h.engine.key(MappingEngine.SPACE,false))
+        assertEquals(1,h.composer.activeCount) // only the camera remains
+    }
+
     @Test fun temporaryCursorSuspensionStillProcessesMouseUpForPreviouslyHeldMappedButton() {
         val h=Harness(bindings=MappingBindings(actionButton=null,
             touches=listOf(PreparedTouch("mapped-fire",850f,1300f,button=2))))
