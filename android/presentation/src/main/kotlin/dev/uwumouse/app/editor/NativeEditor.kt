@@ -50,14 +50,14 @@ import kotlin.math.roundToInt
 
 private fun editorKeyLabel(code:Int):String=when(code) {
     0 -> "?"
-    KeyEvent.KEYCODE_SPACE -> "ESP"
-    KeyEvent.KEYCODE_SHIFT_LEFT,KeyEvent.KEYCODE_SHIFT_RIGHT -> "Mayús"
+    KeyEvent.KEYCODE_SPACE -> "Space"
+    KeyEvent.KEYCODE_SHIFT_LEFT,KeyEvent.KEYCODE_SHIFT_RIGHT -> "Shift"
     KeyEvent.KEYCODE_CTRL_LEFT,KeyEvent.KEYCODE_CTRL_RIGHT -> "Ctrl"
     KeyEvent.KEYCODE_ALT_LEFT,KeyEvent.KEYCODE_ALT_RIGHT -> "Alt"
     KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> "Enter"
     KeyEvent.KEYCODE_ESCAPE -> "Esc"
     KeyEvent.KEYCODE_TAB -> "Tab"
-    KeyEvent.KEYCODE_DEL -> "⌫"
+    KeyEvent.KEYCODE_DEL -> "Del"
     KeyEvent.KEYCODE_DPAD_UP -> "↑"
     KeyEvent.KEYCODE_DPAD_DOWN -> "↓"
     KeyEvent.KEYCODE_DPAD_LEFT -> "←"
